@@ -12,6 +12,9 @@ const binary = fileURLToPath(new URL('../bin/blood-svg', import.meta.url));
 const modes = new Set(['lossless', 'balanced', 'aggressive']);
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ...['guide.html','benchmarks.html'].map(n=>['/'+n,[n,'text/html; charset=utf-8']]),
+  ['/robots.txt',['robots.txt','text/plain; charset=utf-8']],
+  ['/sitemap.xml',['sitemap.xml','application/xml; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/comparison.js', ['comparison.js', 'text/javascript; charset=utf-8']],
   ['/compare-pixels.js', ['compare-pixels.js', 'text/javascript; charset=utf-8']],

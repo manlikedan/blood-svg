@@ -25,6 +25,7 @@ const assets = [
   ['web/public/comparison.js', 'comparison.js'],
   ['web/public/compare-pixels.js', 'compare-pixels.js'],
   ['web/public/style.css', 'style.css'],
+  ...['guide.html','benchmarks.html','robots.txt','sitemap.xml'].map(name=>['web/public/'+name,name]),
   ['web/wasm/client.mjs', 'optimiser.js'],
   ['web/wasm/engine.mjs', 'engine.mjs'],
   ['web/wasm/worker.mjs', 'worker.mjs'],

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How to Optimize and Minify SVG Files | Blood SVG</title>
+<meta name="description" content="Learn how to reduce SVG file size, choose a compression mode, compare pixel differences, and use smaller SVGs safely.">
+<link rel="canonical" href="https://blood-svg.vercel.app/guide.html">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="site-header"><a class="brand" href="/" aria-label="Blood SVG home"><span class="brand-mark" aria-hidden="true">B</span><span>blood<span class="brand-accent">svg</span></span></a><nav aria-label="Main navigation"><a href="/">Optimizer</a><a href="/guide.html">How to use</a><a href="/benchmarks.html">Benchmarks</a><a href="https://github.com/manlikedan/blood-svg" rel="noopener">GitHub ↗</a></nav><span class="badge">OPEN SOURCE</span></header>
+<main><article class="article">
+<p class="eyebrow">SVG GUIDE</p>
+<h1>How to optimize SVG files</h1>
+<p>SVGs are text-based vector images. Exports from design software often contain redundant markup, unnecessary decimal places and repeated geometry. An SVG optimizer rewrites that text to reduce the bytes required to store or deliver the image, without converting it to a raster format.</p>
+<a class="cta" href="/">Open the free SVG optimizer →</a>
+<h2>Optimize an SVG online in four steps</h2>
+<ol><li>Open a standalone static SVG or paste its markup into Blood SVG. Files can be up to 2 MiB.</li><li>Start with Lossless. If you need a smaller file, try Balanced and inspect the result.</li><li>Compare the original and optimized previews. Zoom and pan both panels together, try different backgrounds, and highlight any changed pixels.</li><li>Download the SVG or copy the optimized markup. Keep your original file and test the asset in its intended context.</li></ol>
+<h2>Which compression mode should I use?</h2>
+<ul><li><strong>Lossless:</strong> conservative transformations, without intentional geometry rounding. Start here for logos, icons and artwork where fidelity is important.</li><li><strong>Balanced:</strong> more compact output, with some changes possible. Verify the preview before using it.</li><li><strong>Aggressive:</strong> more permissive rounding. Use only when the visual change is acceptable for the final application.</li></ul>
+<p>Blood SVG works with static, self-contained SVGs. Active content and external references are rejected rather than rendered as part of the web tool. Optimization is not a substitute for sanitization.</p>
+<h2>Raw SVG size versus gzip size</h2>
+<p>Raw size matters for the downloaded file and inline markup. When a server or CDN compresses HTTP responses, gzip size is often closer to the bytes sent over the network. The comparison toggle estimates gzip size locally using your browser's compressor; actual server compression settings and Brotli results can differ. Your download is still an SVG, not an SVGZ file.</p>
+<h2>How can I check that compression hasn't changed the image?</h2>
+<p>Blood SVG compares RGBA pixels in the current browser at two sizes, with long sides of 512 and 1,024 pixels. If it says Pixel-identical, no channel differences were detected at those sample sizes and the intrinsic dimensions matched. It is not a guarantee for every browser, display size, animation or CSS context. Inspect any change, and use the <a href="https://github.com/manlikedan/blood-svg">verified CLI</a> for independent renderer checks.</p>
+<h2>Are SVG files uploaded?</h2>
+<p>On the published web tool, the WebAssembly engine runs inside a browser worker. Your markup and SVG bytes remain on your device; the preview compares local renders. No account is required.</p>
+<p>For engine speed and visual fidelity, see the <a href="/benchmarks.html">SVG optimization benchmarks</a>.</p>
+</article><footer>Blood SVG · MIT licensed · <a href="https://github.com/manlikedan/blood-svg">Source code and verified CLI</a></footer></main>
+</body>
+</html>

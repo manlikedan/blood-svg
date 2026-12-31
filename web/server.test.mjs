@@ -82,3 +82,26 @@ test('built Blood CLI powers the actual local download', async () => {
     assert.doesNotMatch(output,/redundant/);
   });
 });
+
+test('search landing pages, sitemap and canonical metadata are crawlable without JavaScript', async () => {
+  await withServer(async () => assert.fail('read-only routes never optimise'), async ({origin}) => {
+    for (const path of ['/', '/guide.html', '/benchmarks.html']) {
+      const response = await fetch(origin+path);
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      assert.ok(html.includes('rel="canonical" href="https://blood-svg.vercel.app'+path+'"'));
+      assert.match(html, /<title>[^<]+<\/title>/);
+      assert.match(html, /<meta name="description" content="[^"]+"/);
+      assert.match(html, /<h1>[^<]+<\/h1>/);
+      assert.doesNotMatch(html, /<script[^>]*src="https?:/);
+    }
+    const robots = await (await fetch(origin+'/robots.txt')).text();
+    assert.ok(robots.includes('Sitemap: https://blood-svg.vercel.app/sitemap.xml'));
+    const sitemapResponse = await fetch(origin+'/sitemap.xml');
+    assert.equal(sitemapResponse.status, 200);
+    const sitemap = await sitemapResponse.text();
+    for (const path of ['/', '/guide.html', '/benchmarks.html']) {
+      assert.ok(sitemap.includes('<loc>https://blood-svg.vercel.app'+path+'</loc>'));
+    }
+  });
+});

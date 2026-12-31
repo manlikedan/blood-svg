@@ -3,46 +3,45 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Blood SVG | Optimise</title>
+<title>SVG Optimizer &amp; Minifier Online | Blood SVG</title>
+<meta name="description" content="Optimize and minify SVG files online for free. Compare original and optimized SVGs side by side, check pixel differences, and download smaller SVGs. No uploads.">
+<link rel="canonical" href="https://blood-svg.vercel.app/">
+<meta property="og:title" content="Blood SVG – Free online SVG optimizer">
+<meta property="og:description" content="Smaller SVG files, side-by-side previews and local pixel comparison. Open source and browser-only.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://blood-svg.vercel.app/">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" type="module"></script>
 </head>
 <body>
+<header class="site-header">
+  <a class="brand" href="/" aria-label="Blood SVG home"><span class="brand-mark" aria-hidden="true">B</span><span>blood<span class="brand-accent">svg</span></span></a>
+  <nav aria-label="Main navigation"><a href="/guide.html">How to use</a><a href="/benchmarks.html">Benchmarks</a><a href="https://github.com/manlikedan/blood-svg" rel="noopener">GitHub ↗</a></nav>
+  <span class="badge"><span aria-hidden="true">●</span> LOCAL</span>
+</header>
 <main>
-  <header class="brand"><span class="brand-mark" aria-hidden="true">B</span><span>Blood SVG</span><span class="badge">LOCAL</span></header>
   <section class="intro">
-    <p class="eyebrow">SVG OPTIMISER</p>
-    <h1>Small file.<br> Big difference.</h1>
-    <p>Drop an SVG, compare the result, download a smaller file.</p>
+    <div><p class="eyebrow">OPEN SOURCE · FREE · NO UPLOADS</p>
+    <h1>SVG optimizer &amp; minifier</h1>
+    <p>Make your SVGs smaller. See exactly what changed before you download.</p></div>
+    <span class="engine-label">Built in Blood · WebAssembly</span>
   </section>
-  <label id="drop-zone" class="drop-zone" for="file">
-    <span class="drop-symbol" aria-hidden="true">↓</span>
-    <strong id="drop-label">Drop your SVG here</strong>
-    <span>or <span class="browse">browse files</span></span>
-    <span class="muted">One standalone SVG · up to 2 MiB</span>
-    <input id="file" type="file" accept=".svg,image/svg+xml" aria-label="Choose SVG file">
-  </label>
-  <section class="settings">
-    <div>
-      <label for="mode">Optimisation</label>
-      <p id="mode-note">Conservative, with no intentional geometry rounding.</p>
-    </div>
-    <select id="mode" aria-describedby="mode-note">
-      <option value="lossless">Lossless</option>
-      <option value="balanced">Balanced</option>
-      <option value="aggressive">Aggressive</option>
-    </select>
-  </section>
-  <section class="results" aria-label="Optimisation results">
-    <div><span>Original</span><strong id="original-size">—</strong></div>
-    <div><span>Optimised</span><strong id="optimised-size">—</strong></div>
-    <div><span>Reduction</span><strong id="saving">—</strong></div>
-  </section>
-  <div class="actions">
-    <button type="button" id="download" disabled>Download SVG</button>
-    <button type="button" id="reset" class="secondary" disabled>Clear</button>
-  </div>
-  <div class="result-status"><p id="status" role="status" aria-live="polite">Ready when you are.</p><a id="compare-link" href="#comparison" hidden>Compare before &amp; after ↓</a></div>
+  <div class="workbench">
+    <div class="workspace">
+      <div class="workspace-top"><h2>Workspace</h2><span>Drop, browse or paste SVG</span></div>
+      <label id="drop-zone" class="drop-zone" for="file">
+        <span class="drop-symbol" aria-hidden="true">↓</span>
+        <strong id="drop-label">Drop your SVG here</strong>
+        <span>or <span class="browse">open a file</span></span>
+        <span class="muted">One standalone SVG · up to 2 MiB</span>
+        <input id="file" type="file" accept=".svg,image/svg+xml" aria-label="Choose SVG file">
+      </label>
+      <details id="paste-panel" class="markup-panel">
+        <summary>Paste SVG markup</summary>
+        <label for="paste-input" class="sr-only">SVG source markup</label>
+        <textarea id="paste-input" spellcheck="false" maxlength="2097152" rows="5" placeholder="Paste SVG markup here"></textarea>
+        <button type="button" id="paste-optimise" class="secondary">Optimize markup</button>
+      </details>
   <section id="comparison" class="comparison" hidden aria-labelledby="comparison-title">
     <header class="comparison-header">
       <div>
@@ -85,7 +84,47 @@
     <p class="preview-hint" id="preview-hint" hidden>Zoom both panels together. Drag either image to inspect the same area. Highlight changed pixels in magenta.</p>
     <p id="comparison-note" class="comparison-note" aria-live="polite">Comparing browser renders…</p>
   </section>
-  <footer>Files stay on this computer. Browser pixel checks are limited to tested sizes and are not sanitisation or a guarantee of identical rendering everywhere. For independent renderer checks, use the verified CLI.</footer>
+      <details id="markup-panel" class="markup-panel" hidden>
+        <summary>Compare SVG markup</summary>
+        <div class="markup-grid">
+          <div><label for="original-markup">Original SVG code</label><textarea id="original-markup" readonly spellcheck="false" rows="7"></textarea></div>
+          <div><label for="result-markup">Optimized SVG code</label><textarea id="result-markup" readonly spellcheck="false" rows="7"></textarea></div>
+        </div>
+        <button type="button" id="copy" class="secondary" disabled>Copy optimized SVG</button>
+      </details>
+    </div>
+    <aside class="inspector" aria-label="Optimisation settings and results">
+      <div class="panel-heading"><span class="eyebrow">01 / SETTINGS</span><h2>Optimisation</h2></div>
+      <section class="settings">
+        <label for="mode">Compression mode</label>
+        <select id="mode" aria-describedby="mode-note">
+          <option value="lossless">Lossless</option>
+          <option value="balanced">Balanced</option>
+          <option value="aggressive">Aggressive</option>
+        </select>
+        <p id="mode-note">Conservative, with no intentional geometry rounding.</p>
+      </section>
+      <div class="panel-heading result-heading"><span class="eyebrow">02 / RESULTS</span><h2>File savings</h2><label id="gzip-label" class="gzip-control" hidden><input type="checkbox" id="gzip"> Compare gzip sizes</label></div>
+      <section class="results" aria-label="Optimisation results">
+        <div><span>Original</span><strong id="original-size">—</strong></div>
+        <div><span>Optimised</span><strong id="optimised-size">—</strong></div>
+        <div class="saving-card"><span>Size reduction</span><strong id="saving">—</strong></div>
+      </section>
+      <p id="size-basis" class="muted size-basis">Raw SVG file sizes</p>
+      <div class="actions">
+        <button type="button" id="download" disabled>Download SVG ↓</button>
+        <button type="button" id="reset" class="secondary" disabled>Clear</button>
+      </div>
+      <div class="result-status"><p id="status" role="status" aria-live="polite">Ready when you are.</p><a id="compare-link" href="#comparison" hidden>Inspect before &amp; after ↓</a></div>
+      <div class="private-note"><strong>Private by design</strong><p>Files stay on this computer. No account needed.</p></div>
+    </aside>
+  </div>
+  <section class="information" aria-labelledby="why-title">
+    <div><p class="eyebrow">WHY BLOOD SVG?</p><h2 id="why-title">Smaller SVGs, with visual proof.</h2><p>Blood SVG is an open-source SVG compressor and minifier for icons, logos and illustrations. Its native Blood engine runs locally in your browser using WebAssembly.</p></div>
+    <div><h3>Check the difference</h3><p>Compare before and after side by side, zoom and pan both images together, and highlight changed pixels. Browser checks sample two rendered sizes; they cannot guarantee identical rendering everywhere.</p><a href="/guide.html">Learn how to optimize SVGs →</a></div>
+    <div><h3>Compare the engines</h3><p>See the measured speed, output size and visual fidelity of Blood SVG, SVGO and OXVG across a historical corpus of 30,176 SVGs.</p><a href="/benchmarks.html">Read the benchmark &amp; limitations →</a></div>
+  </section>
+  <footer>Blood SVG · MIT licensed · <a href="https://github.com/manlikedan/blood-svg">Source code and verified CLI</a> · Browser checks are not sanitisation.</footer>
 </main>
 </body>
 </html>

@@ -9,6 +9,9 @@ const directory = fileURLToPath(new URL('../dist/web/', import.meta.url));
 const assets = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/index.html', ['index.html','text/html; charset=utf-8']],
+  ...['guide.html','benchmarks.html'].map(n=>['/'+n,[n,'text/html; charset=utf-8']]),
+  ['/robots.txt',['robots.txt','text/plain; charset=utf-8']],
+  ['/sitemap.xml',['sitemap.xml','application/xml; charset=utf-8']],
   ...['app.js','comparison.js','compare-pixels.js','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs'].map(n=>['/'+n,[n,'text/javascript; charset=utf-8']]),
   ['/style.css',['style.css','text/css; charset=utf-8']],
   ['/blood-svg.wasm',['blood-svg.wasm','application/wasm']],

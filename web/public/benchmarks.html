@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SVG Optimizer Comparison: Blood SVG vs SVGO vs OXVG | Blood SVG</title>
+<meta name="description" content="Compare historical Blood SVG, SVGO and OXVG results for optimization speed, raw file size and pixel-exact fidelity across 30,176 SVGs.">
+<link rel="canonical" href="https://blood-svg.vercel.app/benchmarks.html">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="site-header"><a class="brand" href="/" aria-label="Blood SVG home"><span class="brand-mark" aria-hidden="true">B</span><span>blood<span class="brand-accent">svg</span></span></a><nav aria-label="Main navigation"><a href="/">Optimizer</a><a href="/guide.html">How to use</a><a href="/benchmarks.html">Benchmarks</a><a href="https://github.com/manlikedan/blood-svg" rel="noopener">GitHub ↗</a></nav><span class="badge">OPEN SOURCE</span></header>
+<main><article class="article">
+<p class="eyebrow">ENGINE BENCHMARKS</p>
+<h1>Blood SVG vs SVGO vs OXVG</h1>
+<p>Compression is a trade-off between speed, size and visual fidelity. These two historical prototype tests used the same corpus of 30,176 real SVGs, including logos, icons, flags, emoji, diagrams and illustrations (67,568,632 original bytes).</p>
+<a class="cta" href="/">Try Blood SVG on your own artwork →</a>
+<h2>Balanced benchmark</h2>
+<div class="table-wrap"><table><thead><tr><th>Tool</th><th>Time</th><th>Raw bytes</th><th>Pixel-exact</th></tr></thead><tbody><tr><td>Blood Balanced</td><td>3.177 s</td><td>54,698,304</td><td>99.07%</td></tr><tr><td>OXVG 0.0.11 (default)</td><td>6.354 s</td><td>54,724,104</td><td>22.47%</td></tr></tbody></table></div>
+<p>Blood processed the corpus around twice as fast in this run with a marginally smaller total raw size. OXVG achieved a smaller raw output on the logo subset.</p>
+<h2>Three-way Lossless benchmark</h2>
+<div class="table-wrap"><table><thead><tr><th>Tool</th><th>Time</th><th>Raw bytes</th><th>Pixel-exact</th></tr></thead><tbody><tr><td>Blood Lossless</td><td>1.175 s</td><td>57,541,544</td><td>100%</td></tr><tr><td>SVGO 4.1.0 (default)</td><td>13.161 s</td><td>55,182,399</td><td>34.28%</td></tr><tr><td>OXVG 0.0.11 (default)</td><td>6.015 s</td><td>54,724,089</td><td>23.55%</td></tr></tbody></table></div>
+<p>Blood Lossless was 11.2 times faster than SVGO in this run, with larger raw output. Lossless is the conservative profile; it does not guarantee a pixel-identical result outside the tested conditions.</p>
+<h2>How to interpret these results</h2>
+<p>These are separate historical native prototype measurements, not a fresh end-to-end benchmark of this browser release or SVGOMG.net. The Balanced run used an isolated ARM64 Linux VM, the earlier Lossless run an Apple M4. Timing excludes rendering; exact rates count 30,173 scorable originals at tested sizes in both independent renderers. Results depend on the SVG and optimizer settings.</p>
+<p>See the <a href="https://github.com/manlikedan/blood-svg/tree/main/docs">benchmark results and methodology</a> in the repository. Blood's XML, path, geometry and style passes are written in Blood itself rather than wrapping SVGO or OXVG.</p>
+<p>For practical use, <a href="/guide.html">start with the SVG optimization guide</a> and compare the actual result in your browser.</p>
+</article><footer>Blood SVG · MIT licensed · <a href="https://github.com/manlikedan/blood-svg">Source code and verified CLI</a></footer></main>
+</body>
+</html>
