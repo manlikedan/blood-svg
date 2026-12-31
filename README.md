@@ -1,6 +1,8 @@
 # Blood SVG
 
-**A fast native optimizer for standalone, static SVG artwork, with optional visual verification.** The optimization engine and command-line interface are written in [Blood](https://github.com/anomalyco/blood). Use the native executable without Node.js; add the local Node.js tools if you want dual-renderer quality checks, a benchmark, or a simple browser-based optimiser.
+**A fast native optimizer for standalone, static SVG artwork, with optional visual verification.**
+
+**Try the browser optimiser:** [blood-svg.vercel.app](https://blood-svg.vercel.app). Drag in an SVG; the WebAssembly engine optimises and downloads it entirely on your device. The optimization engine and command-line interface are written in [Blood](https://github.com/anomalyco/blood). Use the native executable without Node.js; add the local Node.js tools if you want dual-renderer quality checks, a benchmark, or a simple browser-based optimiser.
 
 > **Pre-1.0 release candidate (0.6.0).** The historical benchmark below describes a specific, separately measured prototype build, not a performance guarantee for every SVG or a rerun of the hardened release candidate. Blood SVG is an optimizer, **not a sanitizer**. Keep your originals, optimize trusted standalone SVGs, and verify the result when fidelity matters.
 
@@ -196,11 +198,11 @@ npm run web:wasm
 
 The generated module and static site are ignored by Git. The package step includes upstream Blood and sax licence notices, an engine SHA-256 and only known static assets. No images, corpus, user files or previews are included.
 
-Run `npm run build`, `npm run fixtures` and `npm run test:wasm` to compare the generated Wasm binary against native Blood across all modes. The tested candidate used Blood 0.0.26 object compilation on macOS and release LTO linking using LLVM 22 in an isolated Linux guest, matched native bytes on all 16 original synthetic fixtures in all three modes, and was tested in a mobile-sized Chromium browser with network access disabled after assets were loaded. A physical iPhone/Safari and production CDN smoke test remain to be done.
+Run `npm run build`, `npm run fixtures` and `npm run test:wasm` to compare the generated Wasm binary against native Blood across all modes. The tested candidate used Blood 0.0.26 object compilation on macOS and release LTO linking using LLVM 22 in an isolated Linux guest, matched native bytes on all 16 original synthetic fixtures in all three modes, and was tested in a mobile-sized Chromium browser with network access disabled after assets were loaded. The deployed static site also passed mobile-sized Chromium drag-and-drop, all three modes, downloads and offline-after-load checks. A physical iPhone/Safari test remains outstanding.
 
 ### Static hosting
 
-`npm run package:vercel` prepares a static-only [Vercel Build Output API v3](https://vercel.com/docs/build-output-api) artifact under `dist/vercel`. It contains no serverless functions, upload endpoint, stored art or telemetry. Deployment is a separate step, after repository/hosting ownership and release access are agreed. Validate the served WebAssembly MIME type, CSP, offline-after-load interaction and no-network-after-file-selection behavior on the hosted preview before making it public.
+`npm run package:vercel` prepares a static-only [Vercel Build Output API v3](https://vercel.com/docs/build-output-api) artifact under `dist/vercel`. It contains no serverless functions, upload endpoint, stored art or telemetry. The browser-only site is live at [blood-svg.vercel.app](https://blood-svg.vercel.app). The hosted WebAssembly asset matches the locally tested SHA-256, has the expected MIME type and CSP, and passed offline-after-load interaction without network requests after file selection. The GitHub source and the static web distribution have separate release boundaries.
 
 ## Local web optimiser
 

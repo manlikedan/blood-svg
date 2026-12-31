@@ -18,4 +18,4 @@
 
 - Optional browser-only WebAssembly optimiser with a dedicated worker, hard linear-memory maximum, no host imports, and static build packaging.
 
-The repository contains source only and adopts the MIT license. No npm release is planned; the browser build is distributed separately.
+The repository contains source only and adopts the MIT license. No npm release is planned; the browser build is distributed separately at [blood-svg.vercel.app](https://blood-svg.vercel.app).
