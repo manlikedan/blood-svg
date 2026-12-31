@@ -29,3 +29,13 @@ export function comparePixels(original, optimised, map = null) {
   }
   return {changed,maxDelta,visibleOriginal,visibleOptimised};
 }
+
+/** Strict web Lossless policy. Only an exact, visible, sampled comparison
+ * may release a rewritten candidate. Fail closed to the original bytes. */
+export function selectLosslessOutput(source, candidate, verdict) {
+  if (verdict?.kind === 'exact') return {blob:candidate, retainedReason:null};
+  return {
+    blob:new Blob([source], {type:'application/octet-stream'}),
+    retainedReason:'Lossless candidate not accepted. '+(verdict?.detail || 'Pixel verification was inconclusive.')
+  };
+}

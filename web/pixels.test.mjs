@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {comparePixels} from './public/compare-pixels.js';
+import {comparePixels, selectLosslessOutput} from './public/compare-pixels.js';
 
 test('exact RGBA snapshots match and distinguish transparent pixels',()=>{
   const a=Uint8ClampedArray.of(100,100,100,255,0,0,0,0);
@@ -22,4 +22,22 @@ test('comparison rejects invalid sizes, aliased output and unbounded snapshots',
   assert.throws(()=>comparePixels(a,a,a));
   assert.throws(()=>comparePixels(new Uint8ClampedArray(3),new Uint8ClampedArray(3)));
   assert.throws(()=>comparePixels(new Uint8ClampedArray(4*1024*1024+4),new Uint8ClampedArray(4*1024*1024+4)));
+});
+
+test('strict browser Lossless releases only a verified candidate; otherwise keeps every original byte', async () => {
+  const source = new Blob(['<svg><!-- original --></svg>']);
+  const candidate = new Blob(['<svg/>']);
+  const exact = selectLosslessOutput(source,candidate,{kind:'exact'});
+  assert.equal(exact.blob,candidate);
+  assert.equal(exact.retainedReason,null);
+  for (const verdict of [
+    {kind:'changed',detail:'Pixels changed.'},
+    {kind:'inconclusive',detail:'Unstable readback.'},
+    {kind:'unavailable',detail:'Preview unavailable.'},
+    undefined
+  ]) {
+    const selected = selectLosslessOutput(source,candidate,verdict);
+    assert.deepEqual(new Uint8Array(await selected.blob.arrayBuffer()),new Uint8Array(await source.arrayBuffer()));
+    assert.match(selected.retainedReason,/not accepted/);
+  }
 });

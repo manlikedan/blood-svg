@@ -51,6 +51,7 @@ function setZoom(value) {
   updateTransform();
 }
 function setBadge(text, state) {
+  badge.hidden = false;
   badge.textContent = text;
   badge.dataset.state = state;
 }
@@ -70,6 +71,7 @@ export function clearComparison(keepLayout = false) {
   difference.disabled = true;
   showDifference(false);
   section.hidden = true;
+  badge.hidden = true;
   document.querySelector('#compare-link').hidden=true;
   controls.hidden = true;
   grid.hidden = true;
@@ -154,15 +156,25 @@ function compareAt(longSide, drawDifference) {
     map=canvas.getContext('2d').createImageData(w,h);
   }
   const measurement=comparePixels(a.data,b.data,map?.data ?? null);
+  // A repeated read of the same original is a reliability control, not a
+  // tolerance or an attempt to undo browser privacy protection.
+  let unstableReadback=false;
+  if (measurement.changed) {
+    drawContain(ctx,before,w,h);
+    const repeat=ctx.getImageData(0,0,w,h);
+    unstableReadback=comparePixels(a.data,repeat.data).changed!==0;
+  }
 
   if (map) canvas.getContext('2d').putImageData(map,0,0);
   work.width=1; work.height=1;
-  return {w,h,pixels:w*h,...measurement};
+  return {w,h,pixels:w*h,unstableReadback,...measurement};
 }
 function nextPaint() {
   return new Promise(resolve => setTimeout(resolve,0));
 }
-export async function showComparison(source, result) {
+/** Return a verdict before a strict Lossless candidate can be downloaded.
+ * Retained output is the original bytes, not a claimed successful pixel check. */
+export async function showComparison(source, result, {requireExact=false, retainedReason=null}={}) {
   clearComparison(true);
   const current=generation;
   section.hidden=false;
@@ -181,9 +193,19 @@ export async function showComparison(source, result) {
     checkNaturalSize(before); checkNaturalSize(after);
     document.querySelector('#before-preview-size').textContent=before.naturalWidth+' × '+before.naturalHeight;
     document.querySelector('#after-preview-size').textContent=after.naturalWidth+' × '+after.naturalHeight;
-    grid.hidden=false;
-    controls.hidden=false;
-    hint.hidden=false;
+    if (retainedReason) {
+      grid.hidden=false;
+      controls.hidden=false;
+      setBadge('Original retained','neutral');
+      afterLabel.textContent='Original retained';
+      note.textContent=retainedReason+' The downloaded SVG is the original, byte for byte.';
+      return {kind:'retained'};
+    }
+    if (!requireExact) {
+      grid.hidden=false;
+      controls.hidden=false;
+      hint.hidden=false;
+    }
     note.textContent='Comparing browser pixels at two bounded sizes…';
     await nextPaint();
     if (current!==generation) return;
@@ -198,35 +220,53 @@ export async function showComparison(source, result) {
     const visible=measurements.every(m=>m.visibleOriginal>0);
     const largest=measurements.at(-1);
     const changedScale=measurements.filter(m=>m.changed>0).at(-1);
-    if (identical && sameDimensions && !visible) {
-      setBadge('No visible reference','neutral');
-      note.textContent='The artwork rendered transparent at one or more comparison sizes. Visual fidelity is inconclusive.';
+    let verdict;
+    if (measurements.some(m=>m.unstableReadback)) {
+      verdict={kind:'inconclusive', detail:'The browser returned different pixels when the same original was rendered twice. Pixel verification is not reliable here.'};
+    } else if (identical && sameDimensions && !visible) {
+      verdict={kind:'inconclusive', detail:'The artwork rendered transparent at one or more comparison sizes. Visual fidelity is inconclusive.'};
     } else if (identical && sameDimensions) {
-      setBadge('Pixel-identical','exact');
-      note.textContent='No RGBA pixel differences at 512 px or 1,024 px in this browser. Other rendering sizes and engines can differ.';
+      verdict={kind:'exact', detail:'No RGBA pixel differences at 512 px or 1,024 px in this browser. Other rendering sizes and engines can differ.'};
     } else if (!sameDimensions) {
-      setBadge('Dimensions changed','changed');
-      note.textContent='Intrinsic image dimensions changed. Check the original and optimised artwork at the size you intend to use.';
+      verdict={kind:'changed', detail:'Intrinsic image dimensions changed.'};
     } else {
-      setBadge('Pixels changed','changed');
-      note.textContent=format.format(changedScale.changed)+' of '+format.format(changedScale.pixels)+' pixels changed at '+Math.max(changedScale.w,changedScale.h).toLocaleString()+' px. Max channel change: '+changedScale.maxDelta+'/255. Inspect the artwork before using it.';
+      verdict={kind:'changed', detail:format.format(changedScale.changed)+' of '+format.format(changedScale.pixels)+' pixels changed at '+Math.max(changedScale.w,changedScale.h).toLocaleString()+' px. Max channel change: '+changedScale.maxDelta+'/255.'};
     }
-    if (changedScale) {
+    // A rejected strict candidate never becomes the visible output.
+    if (requireExact && verdict.kind!=='exact') return verdict;
+    grid.hidden=false;
+    controls.hidden=false;
+    hint.hidden=false;
+    if (verdict.kind==='exact') setBadge('Pixel-identical','exact');
+    else if (verdict.kind==='inconclusive') setBadge(visible?'Verification inconclusive':'No visible reference','neutral');
+    else setBadge(sameDimensions?'Pixels changed':'Dimensions changed','changed');
+    note.textContent=verdict.detail+(verdict.kind==='changed'?' Inspect the artwork before using it.':'');
+    if (changedScale && verdict.kind==='changed') {
       if (!largest.changed) compareAt(Math.max(changedScale.w,changedScale.h),true);
       difference.disabled=false;
       hint.textContent='Zoom both panels together. Drag either image to inspect the same area. Magenta marks changed pixels at '+Math.max(changedScale.w,changedScale.h).toLocaleString()+' px.';
     } else hint.textContent='Zoom both panels together. Drag either image to inspect the same area.';
+    return verdict;
   } catch(error) {
     if (current!==generation) return;
-    setBadge('Preview unavailable','neutral');
     if (grid.hidden) {
       for (const image of [before,after]) image.removeAttribute('src');
       for (const url of urls) URL.revokeObjectURL(url);
       urls=[];
     }
-    note.textContent=error.message.includes('viewport')||error.message.includes('dimensions')
-      ? error.message+' The optimised download is still available.'
-      : 'The browser could not complete the pixel comparison. The optimised download is still available.';
+    const detail=error.message.includes('viewport')||error.message.includes('dimensions')
+      ? error.message : 'The browser could not complete the pixel comparison.';
+    if (retainedReason) {
+      setBadge('Original retained','neutral');
+      afterLabel.textContent='Original retained';
+      note.textContent=retainedReason+' Preview unavailable; the downloaded SVG is the original, byte for byte.';
+      return {kind:'retained'};
+    }
+    if (!requireExact) {
+      setBadge('Preview unavailable','neutral');
+      note.textContent=detail+' The optimised download is still available.';
+    }
+    return {kind:'unavailable',detail};
   }
 }
 

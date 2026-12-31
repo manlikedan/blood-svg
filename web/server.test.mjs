@@ -117,5 +117,8 @@ test('the original generated demo is self-contained and compresses with the actu
     const result = await response.text();
     assert.ok(Buffer.byteLength(result) < Buffer.byteLength(svg));
     assert.match(result, /<svg\b/);
+    // Geometry and attributes are already canonical: this example only strips
+    // source formatting, the XML declaration and the nonvisual comment.
+    assert.equal(svg.replace(/^<\?xml[^?]*\?>\s*/, '').replace(/<!--[^]*?-->\s*/g, '').replace(/>\s+</g,'><').trim(), result);
   });
 });

@@ -44,7 +44,7 @@ JavaScript is used for the web interface, integration and optional visual checks
 ### In the browser
 
 1. Open [blood-svg.vercel.app](https://blood-svg.vercel.app). An original example loads automatically; drop in an SVG or paste its markup anywhere to replace it.
-2. Choose Lossless, Balanced or Aggressive.
+2. Choose Lossless, Balanced or Aggressive. Browser Lossless retains the original bytes if the sampled pixel comparison fails or is inconclusive.
 3. Toggle Original or Compare for before and after previews, zoom together and highlight changed pixels at the tested browser sizes (512 and 1,024 px).
 4. Compare raw or estimated gzip sizes, then download the optimised file or copy its markup.
 

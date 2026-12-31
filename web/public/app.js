@@ -1,6 +1,7 @@
 import {initialiseOptimiser, optimiseFile} from './optimiser.js';
 import {clearComparison, showComparison} from './comparison.js';
 import {createDemoSvg} from './demo.js';
+import {selectLosslessOutput} from './compare-pixels.js';
 const dropZone = document.querySelector('#drop-zone');
 const dropLabel = document.querySelector('#drop-label');
 const fileInput = document.querySelector('#file');
@@ -45,7 +46,7 @@ compareLink.addEventListener('click', () => setView('compare'));
 const formatter = new Intl.NumberFormat();
 const sizeLabel = size => formatter.format(size) + ' B';
 const descriptions = {
-  lossless: 'Conservative, with no intentional geometry rounding.',
+  lossless: 'Verifies sampled pixels; keeps the original if the check fails.',
   balanced: 'Smaller output; some pixels may change.',
   aggressive: 'More permissive rounding; inspect the result.'
 };
@@ -115,8 +116,20 @@ async function optimise() {
   updateControls();
   status.textContent = 'Optimising…';
   try {
-    const blob = await optimiseFile(source, modeInput.value);
+    const selectedMode = modeInput.value;
+    let blob = await optimiseFile(source, selectedMode);
     if (!blob.size || blob.size > source.size) throw new Error('Invalid result.');
+    let retainedReason = null;
+    // Lossless is a verified browser output policy, not just an engine option.
+    // Keep the download disabled until the actual candidate has been compared.
+    if (selectedMode === 'lossless') {
+      status.textContent = 'Verifying lossless output…';
+      const verdict = await showComparison(source, blob, {requireExact:true});
+      ({blob, retainedReason} = selectLosslessOutput(source, blob, verdict));
+      if (retainedReason) {
+        await showComparison(source, blob, {retainedReason});
+      }
+    }
     result = blob;
     const [originalText, optimisedText] = await Promise.all([source.text(), blob.text()]);
     originalMarkup.value = originalText;
@@ -129,9 +142,9 @@ async function optimise() {
     }
     gzipLabel.hidden = !compressedSizes;
     renderSizes();
-    status.textContent = demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
+    status.textContent = retainedReason ? 'Original retained; no changes to your SVG. Try Balanced for a smaller file.' : demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
     if (pastedSource) { pasteInput.value = ''; pastePanel.open = false; }
-    void showComparison(source,blob);
+    if (selectedMode !== 'lossless') void showComparison(source,blob);
   } catch (error) {
     clearResult();
     status.textContent = error.message || 'Optimisation failed.';
@@ -187,7 +200,7 @@ function choose(files, options = {}) {
   demoSource = options.kind === 'demo';
   pasteInput.value = pastedSource ? options.markup : '';
   if (!pastedSource) pastePanel.open = false;
-  dropLabel.textContent = demoSource ? 'Crimson Orbit · Example SVG' : source.name;
+  dropLabel.textContent = demoSource ? 'Crimson Orbit (example)' : source.name;
   dropHint.textContent = 'Drop or paste to replace';
   originalSize.textContent = sizeLabel(source.size);
   void optimise();
