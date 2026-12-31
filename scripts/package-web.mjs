@@ -23,6 +23,7 @@ try {
 const assets = [
   ['web/public/app.js', 'app.js'],
   ['web/public/demo.js', 'demo.js'],
+  ['web/public/select-candidate.js', 'select-candidate.js'],
   ['web/public/comparison.js', 'comparison.js'],
   ['web/public/compare-pixels.js', 'compare-pixels.js'],
   ['web/public/style.css', 'style.css'],

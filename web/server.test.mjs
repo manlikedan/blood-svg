@@ -122,3 +122,16 @@ test('the original generated demo is self-contained and compresses with the actu
     assert.equal(svg.replace(/^<\?xml[^?]*\?>\s*/, '').replace(/<!--[^]*?-->\s*/g, '').replace(/>\s+</g,'><').trim(), result);
   });
 });
+
+test('native local web Aggressive returns the smallest strategy on the real demo',async()=>{
+  const input=createDemoSvg();
+  await withServer(undefined, async ({post})=>{
+    const balanced=await post(input,'balanced');
+    assert.equal(balanced.status,200);
+    const balancedOutput=await balanced.arrayBuffer();
+    const aggressive=await post(input,'aggressive');
+    assert.equal(aggressive.status,200);
+    assert.equal(aggressive.headers.get('X-Blood-Strategy'),'balanced');
+    assert.deepEqual(new Uint8Array(await aggressive.arrayBuffer()),new Uint8Array(balancedOutput));
+  });
+});

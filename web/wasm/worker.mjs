@@ -2,6 +2,7 @@
 import sax from './sax-browser.mjs';
 import {createStaticSvgValidator} from './static-svg-core.mjs';
 import {prepareEngine, optimiseBytes, MAX_FILE_BYTES} from './engine.mjs';
+import {selectCandidate} from './select-candidate.js';
 
 const validate = createStaticSvgValidator(sax, text => new TextEncoder().encode(text).byteLength);
 let module;
@@ -24,9 +25,10 @@ self.onmessage = async ({data}) => {
   try {
     const input = new Uint8Array(data.buffer);
     validate(input, {maxBytes: MAX_FILE_BYTES});
-    const result = await optimiseBytes(module, input, data.mode);
-    validate(result, {maxBytes: MAX_FILE_BYTES});
-    self.postMessage({type: 'result', id: data.id, buffer: result.buffer}, [result.buffer]);
+    const {bytes:result, strategy} = await selectCandidate(input, data.mode,
+      (bytes, mode) => optimiseBytes(module, bytes, mode),
+      bytes => validate(bytes, {maxBytes: MAX_FILE_BYTES}));
+    self.postMessage({type: 'result', id: data.id, buffer: result.buffer, strategy}, [result.buffer]);
   } catch {
     self.postMessage({type: 'error', id: data.id, error: 'Could not optimise this static SVG within the supported limits.'});
   } finally {

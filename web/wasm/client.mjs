@@ -44,8 +44,9 @@ export function initialiseOptimiser() {
       const task = pending;
       pending = undefined;
       clearTimeout(task.timer);
-      if (data.type === 'result' && data.buffer instanceof ArrayBuffer && data.buffer.byteLength <= task.maxBytes && data.buffer.byteLength > 0) {
-        task.resolve(new Blob([data.buffer], {type: 'application/octet-stream'}));
+      if (data.type === 'result' && data.buffer instanceof ArrayBuffer && data.buffer.byteLength <= task.maxBytes && data.buffer.byteLength > 0 &&
+          (task.mode === 'aggressive' ? ['lossless','balanced','aggressive'].includes(data.strategy) : data.strategy === task.mode)) {
+        task.resolve({blob:new Blob([data.buffer], {type: 'application/octet-stream'}), strategy:data.strategy});
       } else task.reject(new Error(data.error || 'Unexpected engine result.'));
     };
     instance.onerror = () => fail(new Error('The browser optimiser stopped unexpectedly.'));
@@ -62,7 +63,7 @@ export async function optimiseFile(file, mode) {
   return new Promise((resolve, reject) => {
     const id = ++sequence;
     const timer = setTimeout(() => stop(new Error('Optimisation timed out; the worker was stopped. Try a smaller SVG.')), TIMEOUT_MS);
-    pending = {id, timer, resolve, reject, maxBytes: file.size};
+    pending = {id, timer, resolve, reject, maxBytes: file.size, mode};
     try {
       worker.postMessage({type: 'optimise', id, mode, buffer}, [buffer]);
     } catch {

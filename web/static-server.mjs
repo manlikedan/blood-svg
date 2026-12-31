@@ -12,7 +12,7 @@ const assets = new Map([
   ...['guide.html','benchmarks.html'].map(n=>['/'+n,[n,'text/html; charset=utf-8']]),
   ['/robots.txt',['robots.txt','text/plain; charset=utf-8']],
   ['/sitemap.xml',['sitemap.xml','application/xml; charset=utf-8']],
-  ...['app.js','demo.js','comparison.js','compare-pixels.js','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs'].map(n=>['/'+n,[n,'text/javascript; charset=utf-8']]),
+  ...['app.js','demo.js','select-candidate.js','comparison.js','compare-pixels.js','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs'].map(n=>['/'+n,[n,'text/javascript; charset=utf-8']]),
   ['/style.css',['style.css','text/css; charset=utf-8']],
   ['/blood-svg.wasm',['blood-svg.wasm','application/wasm']],
   ...['project-LICENSE.txt','sax-LICENSE.txt','blood-LICENSE.txt','blood-THIRD-PARTY-NOTICES.txt','engine-sha256.txt'].map(n=>['/'+n,[n,'text/plain; charset=utf-8']])

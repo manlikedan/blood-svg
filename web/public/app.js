@@ -48,7 +48,7 @@ const sizeLabel = size => formatter.format(size) + ' B';
 const descriptions = {
   lossless: 'Verifies sampled pixels; keeps the original if the check fails.',
   balanced: 'Smaller output; some pixels may change.',
-  aggressive: 'More permissive rounding; inspect the result.'
+  aggressive: 'Tries all three strategies and keeps the smallest raw SVG. Inspect the result.'
 };
 const limit = 2 * 1024 * 1024;
 let source = null;
@@ -74,7 +74,7 @@ function renderSizes() {
   savingLabel.textContent = percent === null ? 'reduction' : percent < 0 ? 'larger' : 'smaller';
   saving.dataset.growth = String(percent !== null && percent < 0);
   mobileSummary.textContent = percent === null ? '' : `${sizeLabel(sizes[1])}${gzip.checked && compressedSizes ? ' gzip' : ''} · ${saving.textContent} ${savingLabel.textContent}`;
-  sizeBasis.textContent = gzip.checked && compressedSizes ? 'Gzip transfer-size estimate (download remains SVG)' : 'Raw SVG file sizes';
+  sizeBasis.textContent = gzip.checked && compressedSizes ? (modeInput.value === 'aggressive' ? 'Gzip estimate; strategy selected by raw SVG size' : 'Gzip transfer-size estimate (download remains SVG)') : 'Raw SVG file sizes';
 }
 gzip.addEventListener('change', renderSizes);
 
@@ -117,7 +117,7 @@ async function optimise() {
   status.textContent = 'Optimising…';
   try {
     const selectedMode = modeInput.value;
-    let blob = await optimiseFile(source, selectedMode);
+    let {blob, strategy} = await optimiseFile(source, selectedMode);
     if (!blob.size || blob.size > source.size) throw new Error('Invalid result.');
     let retainedReason = null;
     // Lossless is a verified browser output policy, not just an engine option.
@@ -129,6 +129,10 @@ async function optimise() {
       if (retainedReason) {
         await showComparison(source, blob, {retainedReason});
       }
+    }
+    if (selectedMode === 'aggressive') {
+      status.textContent = 'Comparing the smallest result…';
+      await showComparison(source, blob);
     }
     result = blob;
     const [originalText, optimisedText] = await Promise.all([source.text(), blob.text()]);
@@ -142,9 +146,9 @@ async function optimise() {
     }
     gzipLabel.hidden = !compressedSizes;
     renderSizes();
-    status.textContent = retainedReason ? 'Original retained; no changes to your SVG. Try Balanced for a smaller file.' : demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
+    status.textContent = retainedReason ? 'Original retained; no changes to your SVG. Try Balanced for a smaller file.' : selectedMode === 'aggressive' ? 'Smallest raw output: '+strategy.charAt(0).toUpperCase()+strategy.slice(1)+' strategy selected. Inspect the comparison.' : demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
     if (pastedSource) { pasteInput.value = ''; pastePanel.open = false; }
-    if (selectedMode !== 'lossless') void showComparison(source,blob);
+    if (selectedMode === 'balanced') void showComparison(source,blob);
   } catch (error) {
     clearResult();
     status.textContent = error.message || 'Optimisation failed.';

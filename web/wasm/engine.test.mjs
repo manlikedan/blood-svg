@@ -4,6 +4,8 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {prepareEngine, optimiseBytes, declaredMemoryMaximum, MAX_FILE_BYTES, MAX_MEMORY_BYTES} from './engine.mjs';
 import {validateStaticSvg} from '../../lib/static-svg.mjs';
+import {selectCandidate} from '../public/select-candidate.js';
+import {createDemoSvg} from '../public/demo.js';
 
 const binary = readFileSync('bin/blood-svg.wasm');
 const module = await prepareEngine(binary);
@@ -48,5 +50,25 @@ test('all generated SVG regression fixtures match native bytes in all three mode
       assert.deepEqual(Buffer.from(actual),native(input,mode),file+' '+mode);
       global.gc?.();
     }
+  }
+});
+
+test('browser Aggressive tournament is never larger than any valid single strategy',async()=>{
+  const fixtures=readdirSync('work/input').filter(name=>name.endsWith('.svg')).sort();
+  const inputs=[['demo',Buffer.from(createDemoSvg())],...fixtures.map(file=>[file,readFileSync('work/input/'+file)])];
+  for(const [name,input] of inputs) {
+    const outputs=[];
+    for(const mode of modes) {
+      try {
+        const value=await optimiseBytes(module,input,mode);
+        validateStaticSvg(value);
+        outputs.push({strategy:mode,bytes:value});
+      } catch {}
+    }
+    assert.ok(outputs.length>0,name);
+    const winner=await selectCandidate(input,'aggressive',(bytes,mode)=>optimiseBytes(module,bytes,mode), validateStaticSvg);
+    const expected=outputs.reduce((best,x)=>x.bytes.length<best.bytes.length?x:best);
+    assert.equal(winner.strategy,expected.strategy,name);
+    assert.deepEqual(winner.bytes,expected.bytes,name);
   }
 });

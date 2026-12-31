@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {validateStaticSvg, MAX_WEB_BYTES} from '../lib/static-svg.mjs';
+import {selectCandidate} from './public/select-candidate.js';
 
 const maxBytes = MAX_WEB_BYTES;
 const host = '127.0.0.1';
@@ -17,6 +18,7 @@ const assets = new Map([
   ['/sitemap.xml',['sitemap.xml','application/xml; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
+  ['/select-candidate.js', ['select-candidate.js', 'text/javascript; charset=utf-8']],
   ['/comparison.js', ['comparison.js', 'text/javascript; charset=utf-8']],
   ['/compare-pixels.js', ['compare-pixels.js', 'text/javascript; charset=utf-8']],
   ['/optimiser.js', ['optimiser.js', 'text/javascript; charset=utf-8']],
@@ -85,6 +87,7 @@ export function createOptimiser({optimise = runNative} = {}) {
     if (busy) return problem(res, 429, 'One optimisation is already running.');
     busy = true;
     const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 15000);
     res.once('close', () => controller.abort());
     try {
       const chunks = [];
@@ -98,19 +101,21 @@ export function createOptimiser({optimise = runNative} = {}) {
       if (size !== length) return problem(res, 400, 'Incomplete input.');
       try { validateStaticSvg(input, {maxBytes}); }
       catch { return problem(res, 422, 'Only standalone static UTF-8 SVGs are supported.'); }
-      const output = await optimise(input, mode, controller.signal);
-      if (!Buffer.isBuffer(output) || !output.length || output.length > input.length) throw new Error('Invalid output.');
-      validateStaticSvg(output, {maxBytes});
+      const {bytes:output,strategy} = await selectCandidate(input, mode,
+        (bytes, candidateMode) => optimise(bytes, candidateMode, controller.signal),
+        bytes => { if (!Buffer.isBuffer(bytes)) throw new Error('Invalid native output.'); validateStaticSvg(bytes,{maxBytes}); },
+        controller.signal);
       if (res.destroyed) return;
       res.writeHead(200, {
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': 'attachment; filename="optimised.svg"',
-        'Content-Length': output.length
+        'Content-Length': output.length,
+        'X-Blood-Strategy': strategy
       });
       res.end(output);
     } catch {
       problem(res, 503, 'Optimisation did not complete. Check the local build and try again.');
-    } finally { busy = false; }
+    } finally { clearTimeout(deadline); busy = false; }
   });
   server.maxConnections = 8;
   server.setTimeout(20000, socket => socket.destroy());
