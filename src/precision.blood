@@ -1,0 +1,186 @@
+namespace svgopt
+
+// Use the shorter side as a conservative scale reference. Keep full
+// decimal precision in unknown or transformed coordinate systems.
+pub fn document_grid(s: str, mode: u8) -> i64 {
+    if mode == 0 { return 0 }
+    if s.contains("shape-rendering") { return 0 }
+    if mode >= 3 { return 1 }
+    if s.contains("transform") || s.contains("pathLength") || s.contains("marker-")
+        || s.contains("<textPath") || s.contains("<pattern") || s.contains("objectBoundingBox")
+        || s.contains("<symbol") || s.contains("<mask") { return 1 }
+    let n = s.len()
+    let at = s.find("viewBox=") ?? n
+    if at + 9 >= n { return 1 }
+    let quote = s.byte(at + 8)
+    if quote != '"' && quote != 39 { return 1 }
+    let i = at + 9
+    let small: u64 = 1000000
+    for k in 0..4 {
+        while i < n && (space(s.byte(i)) || s.byte(i) == ',') { i += 1 }
+        if i == n { return 1 }
+        if k < 2 && s.byte(i) == '-' { i += 1 }
+        let whole: u64 = 0
+        while i < n && digit(s.byte(i)) {
+            whole = whole * 10 + (s.byte(i) - '0').to_u64()
+            if whole > 1000000 { return 1 }
+            i += 1
+        }
+        if k >= 2 && whole < small { small = whole }
+        if i < n && s.byte(i) == '.' {
+            i += 1
+            while i < n && digit(s.byte(i)) { i += 1 }
+        }
+    }
+    i = skip_space(s, i)
+    if i >= n || s.byte(i) != quote || small < 2 { return 1 }
+    if small >= 800 { return if mode == 1 { 10000000 } else { 100000000 } }
+    if small >= 64 { return if mode == 1 { 1000000 } else { 10000000 } }
+    if small >= 32 { return 1000000 }
+    if mode == 1 { 100000 } else { 1000000 }
+}
+
+priv fn fine_fraction(s: str, places: u64) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let dot = std.bytes.find_byte(s, i, s.len(), '.')
+        if dot == s.len() { break }
+        i = dot + 1
+        while i < s.len() && digit(s.byte(i)) {
+            if i > dot + places && s.byte(i) != '0' { return true }
+            i += 1
+        }
+    }
+    false
+}
+
+// A factor of ten in local coordinates is exact in decimal, but moving
+// it into the transform changes the order of floating-point operations.
+// Try an unscaled path for static decimal artwork. Limit the second scan
+// to the same document size accepted by the paint-sharing passes.
+priv fn balanced_detail(s: str) -> bool {
+    s.len() <= 262144 && (s.contains(".") || s.len() >= 200)
+        && (s.contains("<path") || s.contains("<line ") || s.contains("<rect") || s.contains("<poly"))
+        && !s.contains("shape-rendering") && !s.contains("<script")
+        && !s.contains("<animate") && !s.contains("<set") && !s.contains("<foreignObject")
+}
+
+// Retain fine geometry when snapping and scaling buy only a small saving.
+// The premium is bounded per document, including any recovered paint bytes.
+priv fn balanced_choice(coarse: str, detail: str) -> str {
+    if detail.len() > coarse.len() + 1728 { return coarse.clone() }
+    if detail.len() > coarse.len() + 448 && coarse.contains("scale(.1)") && !fine_fraction(detail, 1) {
+        return coarse.clone()
+    }
+    detail.clone()
+}
+
+// Outside the detail pass, the modes differ only in the snapping grid. The rescan
+// after background removal may see a different grid, so opt out there.
+// Otherwise, even if the grids differ, coordinates that are all already
+// multiples of the coarser step retain that property under integer sums
+// and differences. Exponent paths bypass encode_path. Keep generated
+// geometry out of this shortcut and scan the entire input conservatively.
+priv fn shared_visual_grid(s: str) -> bool {
+    if balanced_detail(s) || s.contains("enable-background:new ") { return false }
+    let coarse = document_grid(s, 2)
+    if coarse == document_grid(s, 1) { return true }
+    if s.contains("<line") || s.contains("<rect") || s.contains("<poly") { return false }
+    let places: u64 = if coarse == 1000000 { 3 }
+        else if coarse == 10000000 { 2 }
+        else if coarse == 100000000 { 1 }
+        else { return false }
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let dot = std.bytes.find_byte(s, i, n, '.')
+        if dot == n { break }
+        i = dot + 1
+        let limit = i + places
+        while i < n && digit(s.byte(i)) {
+            if i >= limit && s.byte(i) != '0' { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+test "Auto shares only proven visual grids" {
+    let ordinary = "<svg viewBox=\"0 0 24 24\"><path d=\"M.123 4l2.3450 8\"/></svg>"
+    assert !shared_visual_grid(ordinary)
+    assert optimise_mode(ordinary, 1)? == optimise_mode(ordinary, 2)?
+    assert !shared_visual_grid("<svg viewBox='0 0 24 24'><path d='M.1234 4L2 8'/></svg>")
+    assert !shared_visual_grid("<svg viewBox='0 0 128 128'><path d='M.123 4L2 8'/></svg>")
+    assert !shared_visual_grid("<svg viewBox='0 0 24 24'><rect width='1' height='1'/></svg>")
+    assert !shared_visual_grid("<svg style='enable-background:new 0 0 24 24'/>")
+    assert !shared_visual_grid("<svg viewBox='0 0 36 36'><path d='M.123456 4L2 8'/></svg>")
+    assert shared_visual_grid("<svg viewBox='0 0 36 36'><path d='M1 4L2 8'/></svg>")
+    assert document_grid(ordinary, 3) == 1
+    assert document_grid("<svg shape-rendering='crispEdges'/>", 3) == 0
+}
+
+test "Balanced prefers original path units but bounds the extra bytes" {
+    let d = "M12 12l"
+    for _ in 0..24 { d.push("-.111-.222") }
+    let src = "<svg viewBox='0 0 24 24'><path d='${d}z'/></svg>"
+    let balanced = optimise_mode(src, 1)?
+    let aggressive = optimise_mode(src, 2)?
+    assert balanced.contains("-.111-.222")
+    assert !balanced.contains("scale(")
+    assert aggressive.contains("scale(")
+    assert !shared_visual_grid(src)
+    let long = "a"
+    for _ in 0..1728 { long.push("x") }
+    assert balanced_choice("a", long) == long
+    long.push("x")
+    assert balanced_choice("a", long) == "a"
+}
+
+test "Balanced retains precision on a small filled outline with a stroke" {
+    let src = "<svg viewBox='0 0 72 72'><path d='M4.00012 7L15.00154 9Z' stroke='red'/></svg>"
+    let balanced = optimise_mode(src, 1)?
+    assert balanced.contains("4.00012")
+    assert !balanced.contains("scale(")
+    assert !shared_visual_grid(src)
+    assert balanced != optimise_mode(src, 2)?
+    assert !balanced_detail("<svg><path d='M1.2 4'/><animate/></svg>")
+}
+
+// An optional final semicolon is common in exporter output. Remove only
+// this single declaration on a standalone, filter-free root, after the
+// rest of the document is final. Class selectors cannot inspect its attrs.
+priv fn static_background(s: str) -> str {
+    if !s.starts_with("<svg ") || s.contains("filter") || s.contains("Filter")
+        || s.contains(" on") || s.contains("<script") || s.contains("<animate") || s.contains("<set")
+        || s.contains("<foreignObject") || s.contains("<!") || s.contains("<?") || s.contains("&")
+        || s.contains("\\") || !safe_class_css(s) { return s.clone() }
+    let end = tag_end(s, 4)
+    if end >= s.len() || s[0..end].contains("'") { return s.clone() }
+    let start = s.find(" style=\"enable-background:new ") ?? return s.clone()
+    if start >= end { return s.clone() }
+    let stop = std.bytes.find_byte(s, start + 8, end, '"')
+    if stop >= end || s.byte(stop - 1) != ';' { return s.clone() }
+    let i = start + 8 + "enable-background:new ".len()
+    for _ in 0..4 {
+        i = skip_space(s, i)
+        let begin = i
+        while i < stop && !space(s.byte(i)) && s.byte(i) != ';' { i += 1 }
+        if begin == i || !shape_decimal(s[begin..i]) { return s.clone() }
+    }
+    if i != stop - 1 { return s.clone() }
+    let prefix = s[0..start].clone()
+    let out = prefix.replace(" x=\"0px\" y=\"0px\"", "")
+    out.push(s[stop + 1..s.len()])
+    out
+}
+
+test "static root cleanup honours filters and extra CSS" {
+    let s = "<svg x=\"0px\" y=\"0px\" style=\"enable-background:new 0 0 8 8;\"><style>.a{fill:#fff}</style><path class=\"a\" d=\"M0 0\"/></svg>"
+    assert static_background(s).starts_with("<svg><style>")
+    let extra = s.replace("8;\"", "8;opacity:.3\"")
+    assert static_background(extra) == extra
+    let matched = s.replace(".a{", "[style]{")
+    assert static_background(matched) == matched
+    let effect = s.replace("</svg>", "<filter/></svg>")
+    assert static_background(effect) == effect
+}

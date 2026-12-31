@@ -1,0 +1,159 @@
+namespace svgopt
+
+// Document-local only. Position is a lookup hint, never identity. A style
+// fallback or a rewritten root may change the path at any position.
+priv struct PathMemo {
+    raw: str,
+    compact: str,
+    grid: i64,
+    close: bool,
+    trim: bool,
+    encoded: str
+}
+
+priv fn batch_path(mut paths: Vec<PathMemo>, slot: u64, raw: str, close: bool, unit: i64, trim: bool) -> str {
+    if slot >= 1024 || slot > paths.len() { return plan_path(compact_path(raw), close, unit, trim) }
+    if slot < paths.len() && paths[slot].raw == raw {
+        let grid = path_grid(paths[slot].compact, unit)
+        if paths[slot].grid == grid && paths[slot].close == close && paths[slot].trim == trim {
+            return paths[slot].encoded.clone()
+        }
+        let result = plan_path(paths[slot].compact, close, grid, trim)
+        paths[slot].grid = grid
+        paths[slot].close = close
+        paths[slot].trim = trim
+        paths[slot].encoded = result.clone()
+        return result
+    }
+    let compact = compact_path(raw)
+    let grid = path_grid(compact, unit)
+    let result = plan_path(compact, close, grid, trim)
+    if slot == paths.len() {
+        paths.push(PathMemo { raw: raw.clone(), compact, grid, close, trim, encoded: result.clone() })
+    }
+    result
+}
+
+// One count byte, then one 7-byte record per mode in registration order:
+// mode id, first identical index, order[i], byte length (u32 LE).
+// Unique UTF-8 payloads follow in registration order. The rank includes
+// non-saving candidates so callers can apply their own minimum saving.
+priv fn pack_candidates(ids: Vec<u8>, values: Vec<str>, mut dst: [u8]) -> u64 {
+    let count = values.len()
+    if count == 0 || count > 9 || count != ids.len() { return 0 }
+    let order: [u64; 9] = [0u64; 9]
+    let first: [u64; 9] = [0u64; 9]
+    let size = 1 + 7 * count
+    for i in 0..count {
+        let n = values[i].len()
+        if n == 0 || n > 524288 { return 0 }
+        let k = i
+        while k > 0 && values[order[k - 1]].len() > n {
+            order[k] = order[k - 1]
+            k -= 1
+        }
+        order[k] = i
+        first[i] = i
+        for j in 0..i {
+            if values[i] == values[j] {
+                first[i] = j
+                break
+            }
+        }
+        if first[i] == i { size += n }
+    }
+    if size > dst.len() { return 0 }
+    let packet = Vec.with_capacity<u8>(size)
+    packet.push(count.to_u8())
+    for i in 0..count {
+        packet.push(ids[i])
+        packet.push(first[i].to_u8())
+        packet.push(order[i].to_u8())
+        packet.push_u32_le(values[i].len().to_u32())
+    }
+    for i in 0..count {
+        if first[i] == i { packet.push_bytes(values[i]) }
+    }
+    std.slice.copy_from(mut dst, packet)
+}
+
+priv fn candidate_set(s: str, mut dst: [u8], mask: u64) -> u64 fails { std.Malformed } {
+    let paths: Vec<PathMemo> = []
+    let ids: Vec<u8> = [0, 1, 2]
+    let values: Vec<str> = []
+    values.push(optimise_with_paths(s, 0, true, mut paths)?)
+    values.push(optimise_with_paths(s, 1, true, mut paths)?)
+    let aggressive = if shared_visual_grid(s) { values[1].clone() }
+        else { optimise_with_paths(s, 2, true, mut paths)? }
+    values.push(aggressive)
+    let base: u64 = 1
+    if s.contains("<path") && (s.contains("<g transform=") ||
+        s.contains(".") && (values[1] != values[0] || values[1] != values[2] ||
+        s.contains("stroke") && s.contains("fill="))) {
+        ids.push(3)
+        values.push(optimise_with_paths(s, 3, true, mut paths)?)
+        base = 3
+    }
+    if values[base].contains("<path ") && (values[base].contains("/><path ") || values[base].contains("<g ")) {
+        let joined = join_compact(values[base])
+        ids.push(4)
+        values.push(joined)
+    }
+    if (mask & 32) != 0 {
+        ids.push(5)
+        values.push(logo_with_paths(s, 4, true, mut paths)?)
+    }
+    if (mask & 64) != 0 {
+        ids.push(6)
+        values.push(logo_with_paths(s, 5, true, mut paths)?)
+    }
+    if (mask & 128) != 0 {
+        let result = outline_markup(logo_with_paths(s, 6, true, mut paths)?)
+        if result.contains(" fill=") { result = outline_palette(result) }
+        ids.push(7)
+        values.push(result)
+    }
+    if (mask & 256) != 0 {
+        // Only lean_path distinguishes the scans, and only with logo_trim.
+        let share = (mask & 128) != 0 && (s.contains("stroke") || s.contains("url(") || s.contains("<style"))
+            && !s.contains("flex:none") && !s.contains("enable-background:new ")
+        let result = if share { values[values.len() - 1].clone() } else {
+            let raw = outline_markup(logo_with_paths(s, 7, true, mut paths)?)
+            if raw.contains(" fill=") { outline_palette(raw) } else { raw }
+        }
+        if result.contains("stroke-") { result = lean_paint(result) }
+        ids.push(8)
+        values.push(result)
+    }
+    pack_candidates(ids, values, mut dst)
+}
+
+// Bits 5..8 request the optional logo families. This ABI generates and
+// orders proposals only. The caller must still check the chosen output.
+@export("svgopt_candidates")
+pub fn candidates(src: [u8], mut dst: [u8], mask: u64) -> u64 {
+    if !allowed_input(src) { return 0 }
+    if src.len() > 524288 || mask > 480 || (mask & 31) != 0 { return 0 }
+    let s = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    candidate_set(s, mut dst, mask) catch { std.Malformed { .. } => { return 0 } }
+}
+
+test "candidate packet ranks stable ties, retains aliases and bounds output" {
+    let modes: Vec<u8> = [0, 1, 2, 5]
+    let values: Vec<str> = ["abcd", "xy", "xy", "zz"]
+    let small: [u8; 36] = [0u8; 36]
+    let dst: [u8; 37] = [0u8; 37]
+    assert pack_candidates(modes, values, mut small) == 0
+    assert pack_candidates(modes, values, mut dst) == 37
+    assert dst[0] == 4 && dst[3] == 1 && dst[10] == 2 && dst[17] == 3 && dst[24] == 0
+    assert dst[16] == 1 && dst[23] == 3 && dst[29] == 'a' && dst[35] == 'z'
+}
+
+test "path reuse checks path text, grid and close policy" {
+    let paths: Vec<PathMemo> = []
+    let d = "M10 10L20 10L10 10Z"
+    let other = "M10.123456 10L20 10L10 10Z"
+    assert batch_path(mut paths, 0, d, true, 1, true) == plan_path(compact_path(d), true, 1, true)
+    assert batch_path(mut paths, 0, d, false, 1, false) == plan_path(compact_path(d), false, 1, false)
+    assert batch_path(mut paths, 0, other, true, 1000000, false) == plan_path(compact_path(other), true, 1000000, false)
+}

@@ -1,0 +1,193 @@
+namespace svgopt
+
+// Collapse consecutive, same-axis *absolute* line segments in a plain
+// filled outline when their endpoints move monotonically. The start and
+// final endpoint are unchanged; no relative arithmetic or coordinate
+// rounding is introduced. We exclude strokes, markers and reference hooks
+// at the caller. S/T see a line before and after the rewrite.
+priv fn absolute_axis_pack(d: str) -> str {
+    if d.len() < 16 || d.len() > 131072 || d.contains("e") || d.contains("E") { return d.clone() }
+    let packed = std.text.with_capacity(d.len())
+    let i: u64 = 0
+    let cmd: u8 = 0
+    let arg: u64 = 0
+    let x: i64 = 0
+    let y: i64 = 0
+    let sx: i64 = 0
+    let sy: i64 = 0
+    let drawn = false
+    let skipped = false
+    while i < d.len() {
+        let begin = i
+        if d.byte(i) == ' ' { i += 1 }
+        if i == d.len() { return d.clone() }
+        let c = d.byte(i)
+        let explicit = path_is_command(c)
+        if explicit {
+            if arg != 0 { return d.clone() }
+            cmd = c
+            i += 1
+            if c == 'Z' || c == 'z' {
+                packed.push(d[begin..i])
+                x = sx; y = sy
+                cmd = 0
+                drawn = false
+                continue
+            }
+        }
+        let arity = path_arity(cmd)
+        if arity == 0 { return d.clone() }
+        let op = cmd & 223
+        let rel = cmd != op
+        // Work only with consecutive absolute H/V commands. Both integer
+        // and decimal endpoints are parsed exactly by the existing grid.
+        if (cmd == 'H' || cmd == 'V') && drawn {
+            let origin = if cmd == 'H' { x } else { y }
+            // Limit the proof to exactly represented integer coordinates.
+            if origin >= -1048576 * GRID && origin <= 1048576 * GRID && origin % GRID == 0 {
+                let start = i
+                let v = read_fixed(d, mut i)
+                if v == SKIP_NUMBER { return d.clone() }
+                let last = v
+                let last_start = start
+                let last_end = i
+                let direction = if v > origin { 1i64 } else if v < origin { -1i64 } else { 0i64 }
+                let count: u64 = 1
+                if direction != 0 && v % GRID == 0 && v >= -1048576 * GRID && v <= 1048576 * GRID {
+                    while i < d.len() {
+                        let next = i
+                        if d.byte(next) == ' ' { next += 1 }
+                        if next < d.len() && d.byte(next) == cmd { next += 1 }
+                        else if next == d.len() || path_is_command(d.byte(next)) { break }
+                        let number_start = next
+                        let q = read_fixed(d, mut next)
+                        if q == SKIP_NUMBER || q % GRID != 0 || q < -1048576 * GRID || q > 1048576 * GRID { break }
+                        if direction > 0 && q < last || direction < 0 && q > last { break }
+                        i = next
+                        last_start = number_start
+                        last_end = next
+                        last = q
+                        count += 1
+                    }
+                }
+                if count > 1 {
+                    // Reintroduce the command to avoid joining numeric
+                    // operands if this started part-way through a run.
+                    packed.push_byte(cmd & 127)
+                    packed.push(d[last_start..last_end])
+                    skipped = true
+                } else { packed.push(d[begin..i]) }
+                if cmd == 'H' { x = last } else { y = last }
+                continue
+            }
+        }
+        let nx = x
+        let ny = y
+        for k in 0..arity {
+            if i < d.len() && d.byte(i) == ' ' { i += 1 }
+            if i >= d.len() { return d.clone() }
+            if op == 'A' && (k == 3 || k == 4) {
+                if d.byte(i) != '0' && d.byte(i) != '1' { return d.clone() }
+                i += 1
+                continue
+            }
+            let v = read_fixed(d, mut i)
+            if v == SKIP_NUMBER { return d.clone() }
+            if op == 'H' || k + 2 == arity { nx = if rel { x + v } else { v } }
+            else if k + 1 == arity { ny = if rel { y + v } else { v } }
+        }
+        if nx < -LIMIT || nx > LIMIT || ny < -LIMIT || ny > LIMIT { return d.clone() }
+        packed.push(d[begin..i])
+        x = nx; y = ny
+        if op == 'M' {
+            sx = x; sy = y
+            cmd = if rel { 'l' } else { 'L' }
+            drawn = false
+        } else { drawn = true }
+    }
+    if !skipped { return d.clone() }
+    let result = compact_path(packed)
+    if result.len() < d.len() { result } else { d.clone() }
+}
+
+test "axis packing retains endpoints, reversals and smooth-command context" {
+    assert absolute_axis_pack("M0 0V2H10 20 30V10H0z") == "M0 0V2H30V10H0z"
+    assert absolute_axis_pack("M0 0V2H10 20 10V10H0z") == "M0 0V2H20 10V10H0z"
+    assert absolute_axis_pack("M0 0V2H10 20.5 30V10H0z") == "M0 0V2H10 20.5 30V10H0z"
+}
+
+// Integer-only filled polylines often contain thousands of equal deltas.
+// Merge a run of equal relative line vectors. Integer sums are bounded to
+// 2^20 for binary32 fidelity; an equal vector cannot turn or reverse.
+priv fn repeated_integer_lines(d: str) -> str {
+    if d.len() < 32 || d.len() > 131072 || d.contains(".") || d.contains("e") || d.contains("E")
+        || d.contains("a") || d.contains("A") || d.contains("c") || d.contains("C")
+        || d.contains("q") || d.contains("Q") || d.contains("s") || d.contains("S")
+        || d.contains("t") || d.contains("T") { return d.clone() }
+    let out = std.text.with_capacity(d.len())
+    let i: u64 = 0
+    let cmd: u8 = 0
+    let x: i64 = 0
+    let y: i64 = 0
+    let sx: i64 = 0
+    let sy: i64 = 0
+    let changed = false
+    let bound = 1048576 * GRID
+    while i < d.len() {
+        let begin = i
+        if d.byte(i) == ' ' { i += 1 }
+        if i == d.len() { return d.clone() }
+        if path_is_command(d.byte(i)) {
+            cmd = d.byte(i); i += 1
+            if (cmd & 223) == 'Z' { out.push(d[begin..i]); x = sx; y = sy; cmd = 0; continue }
+        }
+        let op = cmd & 223
+        let rel = cmd != op
+        let arity = path_arity(cmd)
+        if arity == 0 || arity > 2 { return d.clone() }
+        let a = lean_number(d, mut i)
+        let b = if arity == 2 { lean_number(d, mut i) } else { 0 }
+        if a == SKIP_NUMBER || b == SKIP_NUMBER || a % GRID != 0 || b % GRID != 0 { return d.clone() }
+        let dx = if op == 'V' { 0 } else if rel { a } else { a - x }
+        let dy = if op == 'H' { 0 } else if op == 'V' { if rel { a } else { a - y } } else if rel { b } else { b - y }
+        let n: i64 = 1
+        if rel && (op == 'L' || op == 'H' || op == 'V') && (dx != 0 || dy != 0) {
+            while i < d.len() && n < 16384 {
+                let p = i
+                if d.byte(p) == ' ' { p += 1 }
+                if p == d.len() { break }
+                if d.byte(p) == cmd { p += 1 }
+                else if path_is_command(d.byte(p)) { break }
+                let na = lean_number(d, mut p)
+                let nb = if arity == 2 { lean_number(d, mut p) } else { 0 }
+                if na != a || nb != b { break }
+                let nx = x + dx * (n + 1)
+                let ny = y + dy * (n + 1)
+                if nx < -bound || nx > bound || ny < -bound || ny > bound { break }
+                i = p
+                n += 1
+            }
+        }
+        if n > 1 {
+            out.push_byte(cmd & 127)
+            put_fixed(mut out, a * n)
+            if arity == 2 {
+                if b >= 0 { out.push(" ") }
+                put_fixed(mut out, b * n)
+            }
+            changed = true
+        } else { out.push(d[begin..i]) }
+        x += dx * n; y += dy * n
+        if x < -bound || x > bound || y < -bound || y > bound { return d.clone() }
+        if op == 'M' { sx = x; sy = y; cmd = if rel { 'l' } else { 'L' } }
+    }
+    if !changed { return d.clone() }
+    let packed = compact_path(out)
+    if packed.len() < d.len() { packed } else { d.clone() }
+}
+
+test "repeat integer line vectors are combined without changing origin" {
+    let d = "m100 100-10-15-10-15-10-15-10-15-10-15L100 10z"
+    assert repeated_integer_lines(d) == "m100 100l-50-75L100 10z"
+    assert repeated_integer_lines(d.replace("-10-15", "-10-.15")) == d.replace("-10-15", "-10-.15")
+}

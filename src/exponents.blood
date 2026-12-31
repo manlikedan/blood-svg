@@ -1,0 +1,119 @@
+namespace svgopt
+
+// Expand a bounded scientific literal into the exact decimal value. This is
+// a candidate, not quantisation: no digit is discarded except trailing zeroes.
+// The downstream coordinate planner handles at most nine fractional digits.
+priv fn expanded_number(s: str, start: u64, end: u64) -> str {
+    let e = start
+    while e < end && s.byte(e) != 'e' && s.byte(e) != 'E' { e += 1 }
+    if e == end { return s[start..end].clone() }
+    let p = start
+    let negative = s.byte(p) == '-'
+    if negative || s.byte(p) == '+' { p += 1 }
+    let digits = ""
+    let places: i64 = 0
+    let after_dot = false
+    for j in p..e {
+        let c = s.byte(j)
+        if c == '.' { after_dot = true }
+        else {
+            if !digit(c) { return "" }
+            digits.push_byte(c & 127)
+            if after_dot { places += 1 }
+        }
+    }
+    if digits.is_empty() || digits.len() > 15 { return "" }
+    let j = e + 1
+    if j >= end { return "" }
+    let exp_negative = s.byte(j) == '-'
+    if exp_negative || s.byte(j) == '+' { j += 1 }
+    let exponent: i64 = 0
+    if j == end { return "" }
+    while j < end {
+        if !digit(s.byte(j)) { return "" }
+        exponent = exponent * 10 + (s.byte(j) - '0').to_i64()
+        if exponent > 12 { return "" }
+        j += 1
+    }
+    if exp_negative { exponent = -exponent }
+    let decimal = digits.len().to_i64() - places + exponent
+    let first: u64 = 0
+    let last = digits.len()
+    while first < last && digits.byte(first) == '0' { first += 1 }
+    if first == last { return if negative { "-0" } else { "0" } }
+    while last > first && digits.byte(last - 1) == '0' { last -= 1 }
+    if decimal - first.to_i64() > 7 || last.to_i64() - decimal > 9 { return "" }
+    let out = ""
+    if negative { out.push("-") }
+    if decimal <= first.to_i64() {
+        out.push(".")
+        let k = decimal
+        while k < first.to_i64() { out.push("0"); k += 1 }
+        out.push(digits[first..last])
+    } else if decimal >= last.to_i64() {
+        out.push(digits[first..last])
+        let k = last.to_i64()
+        while k < decimal { out.push("0"); k += 1 }
+    } else {
+        let split = decimal.to_u64()
+        out.push(digits[first..split])
+        out.push(".")
+        out.push(digits[split..last])
+    }
+    out
+}
+
+// Parse the path grammar to distinguish packed arc flags from numbers. A
+// flag followed by a coordinate must not be consumed as a numeric literal.
+priv fn expand_path_exponents(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let command: u8 = 0
+    let arg: u64 = 0
+    let separated = true
+    while i < s.len() {
+        let c = s.byte(i)
+        if path_is_space(c) || c == ',' { i += 1; continue }
+        if path_is_command(c) {
+            if arg != 0 { return s.clone() }
+            command = c
+            out.push_byte(c & 127)
+            i += 1
+            separated = true
+            continue
+        }
+        let arity = path_arity(command)
+        if arity == 0 { return s.clone() }
+        let arc = (command & 223) == 'A'
+        let flag = arc && (arg == 3 || arg == 4)
+        if flag && c != '0' && c != '1' { return s.clone() }
+        let end = if flag { i + 1 } else { path_number_end(s, i) }
+        if end == std.u64.MAX { return s.clone() }
+        let number = expanded_number(s, i, end)
+        if number.is_empty() { return s.clone() }
+        if !separated { out.push(" ") }
+        out.push(number)
+        separated = false
+        i = end
+        arg += 1
+        if arg == arity { arg = 0 }
+    }
+    if arg != 0 { return s.clone() }
+    compact_path(out)
+}
+
+priv fn exponent_candidate(s: str, close: bool, grid: i64, trim: bool) -> str {
+    if s.len() < 128 || s.len() > 131072 || !s.contains("e") && !s.contains("E") { return s.clone() }
+    let expanded = expand_path_exponents(s)
+    if expanded.contains("e") || expanded.contains("E") { return s.clone() }
+    let result = plan_path(expanded, close, grid, trim)
+    if result.len() < s.len() { result } else { s.clone() }
+}
+
+test "scientific decimal expansion preserves exact numbers and packed flags" {
+    assert expanded_number("3.8e-5", 0, 6) == ".000038"
+    assert expanded_number("-1.2E+3", 0, 7) == "-1200"
+    assert expanded_number("005.20e-2", 0, 9) == ".052"
+    assert expanded_number("1e-99", 0, 5) == ""
+    assert expand_path_exponents("M1e1 2e1a3e0 4 0 011e1 20") == "M10 20a3 4 0 0110 20"
+}

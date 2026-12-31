@@ -1,0 +1,87 @@
+namespace svgopt
+
+priv fn mode_id(name: str) -> u8 {
+    if name == "lossless" { return 0 }
+    if name == "balanced" { return 1 }
+    if name == "aggressive" { return 2 }
+    255
+}
+
+/// stdout only. Input files are never edited.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let usage = "Usage: blood-svg [--mode lossless|balanced|aggressive] [INPUT.svg|-] > OUTPUT.svg\nLossless is the default. Balanced and Aggressive can change geometry.\nUse different input and output paths. Input defaults to stdin. Maximum input: 16 MiB. Not an SVG sanitizer.\n"
+        if args.len() == 1 && args[0] == "--help" {
+            std.sys.Stdio.write_out(usage)?
+            return 0
+        }
+        if args.len() == 1 && args[0] == "--version" {
+            std.sys.Stdio.write_out("blood-svg 0.6.0\n")?
+            return 0
+        }
+        let mode: u8 = 0
+        let i: u64 = 0
+        if args.len() > 0 {
+            let first = args[0]
+            if first == "--mode" && args.len() >= 2 {
+                mode = mode_id(args[1])
+                i = 2
+            } else if first.starts_with("--mode=") {
+                mode = mode_id(first[7..first.len()])
+                i = 1
+            }
+        }
+        if mode > 2 || args.len() > i + 1 || (i < args.len() && args[i].starts_with("--")) {
+            std.sys.Stdio.write_err_bytes(usage)?
+            return 2
+        }
+        let source = if i == args.len() || args[i] == "-" {
+            std.sys.Stdio.read_all_bytes(MAX_SVG_BYTES)?.to_str()?
+        } else {
+            std.sys.Fs.read_regular_bounded(args[i], MAX_SVG_BYTES)?.to_str()?
+        }
+        let result = if mode == 0 { optimise(source)? } else { optimise_mode(source, mode)? }
+        std.sys.Stdio.write_out(result)?
+        0
+    }
+}
+
+/// Input and output must be disjoint. Zero indicates malformed/unsupported input,
+/// insufficient capacity or a trap. No successful output exceeds the input length.
+@export("svgopt_minify")
+pub fn minify(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    minify_mode(src, mut dst, 0)
+}
+
+/// 0 = lossless, 1 = balanced, 2 = aggressive. Invalid mode returns zero.
+@export("svgopt_minify_mode")
+pub fn minify_mode(src: [u8], mut dst: [u8], mode: u8) -> u64 {
+    if !allowed_input(src) { return 0 }
+    if mode > 2 { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = optimise_mode(source, mode) catch { std.Malformed { .. } => { return 0 } }
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}
+
+/// An additional unscaled, unsnapped candidate for Auto's pixel checks.
+/// Input and output must be disjoint. Uses minify_mode's error convention.
+@export("svgopt_compact")
+pub fn compact_auto(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = optimise_internal(source, 3) catch { std.Malformed { .. } => { return 0 } }
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}
+
+/// A 1 guarantees the same native spelling for Balanced and Aggressive.
+/// This does not validate the source or the quality of either candidate.
+@export("svgopt_same_grid")
+pub fn same_grid(src: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    if shared_visual_grid(source) { 1 } else { 0 }
+}

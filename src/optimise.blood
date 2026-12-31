@@ -1,0 +1,545 @@
+namespace svgopt
+
+// Fast path for a standalone static image. Keep all arithmetic on XML
+// offsets in bytes. Every slice ends at an ASCII delimiter or EOF.
+pub fn name_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if space(c) || c == '=' || c == '/' || c == '>' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn keep_text(tag: str) -> bool {
+    tag == "text" || tag == "tspan" || tag == "textPath" || tag == "title"
+        || tag == "desc" || tag == "metadata" || tag == "style" || tag == "a"
+}
+
+priv fn colour_attr(key: str) -> bool {
+    key == "fill" || key == "stroke" || key == "stop-color" || key == "color"
+        || key == "flood-color" || key == "lighting-color"
+}
+
+priv fn numeric_attr(key: str) -> bool {
+    key == "x" || key == "y" || key == "width" || key == "height" || key == "r"
+        || key == "cx" || key == "cy" || key == "rx" || key == "ry" || key == "x1"
+        || key == "x2" || key == "y1" || key == "y2" || key == "stroke-width"
+        || key == "fill-opacity" || key == "stroke-opacity" || key == "opacity"
+}
+
+// Decimal tokens only. No float conversion and no rounding, even on long values.
+pub fn put_decimal(mut out: str, v: str) {
+    let n = v.len()
+    let first: u64 = if n != 0 && v.byte(0) == '-' { 1 } else { 0 }
+    let i = first
+    while i < n && digit(v.byte(i)) { i += 1 }
+    if i >= n || v.byte(i) != '.' || i + 1 >= n {
+        out.push(v)
+        return
+    }
+    let dot = i
+    i += 1
+    while i < n && digit(v.byte(i)) { i += 1 }
+    if i != n {
+        out.push(v)
+        return
+    }
+    let stop = n
+    while stop > dot + 1 && v.byte(stop - 1) == '0' { stop -= 1 }
+    if stop == dot + 1 {
+        if dot == first { out.push("0") } else { out.push(v[0..dot]) }
+    } else if dot == first + 1 && v.byte(first) == '0' {
+        out.push(v[0..first])
+        out.push(v[dot..stop])
+    } else {
+        out.push(v[0..stop])
+    }
+}
+
+priv fn css_table(s: str, start: u64) -> Map<str, str> {
+    if start == s.len() || !s[start..s.len()].starts_with("<style>") || s.contains("<!--") { return Map.new() }
+    if (s.find_from("<style", start + 7) ?? s.len()) != s.len() { return Map.new() }
+    let stop = s.find_from("</style>", start + 7) ?? s.len()
+    if stop == s.len() { return Map.new() }
+    simple_fills(s[start + 7..stop])
+}
+
+// Keep inherited presentation values across the element stack. An explicit
+// style, stylesheet or referenced subtree can change the effective defaults.
+@derive(Copy)
+priv struct Paint {
+    plain: bool = true,
+    stroke_off: bool = true,
+    fill_black: bool = true,
+    fill_off: bool = false,
+    winding: bool = true,
+    butt: bool = true,
+    miter: bool = true,
+    unit_width: bool = true,
+    miter_four: bool = true,
+    dash_zero: bool = true,
+    top_level: bool = false,
+    anonymous: bool = false
+}
+
+priv fn paint_attribute(key: str, v: str, mut paint: Paint) -> bool {
+    let redundant = false
+    if key == "fill" {
+        let black = v == "#000" || v == "#000000" || v == "black"
+        redundant = paint.fill_black && black || paint.fill_off && v == "none"
+        paint.fill_black = black
+        paint.fill_off = v == "none"
+    } else if key == "stroke" {
+        redundant = paint.stroke_off && v == "none"
+        paint.stroke_off = v == "none"
+    } else if key == "fill-rule" {
+        redundant = paint.winding && v == "nonzero"
+        paint.winding = v == "nonzero"
+    } else if key == "stroke-linecap" {
+        redundant = paint.butt && v == "butt"
+        paint.butt = v == "butt"
+    } else if key == "stroke-linejoin" {
+        redundant = paint.miter && v == "miter"
+        paint.miter = v == "miter"
+    } else if key == "stroke-width" {
+        redundant = paint.unit_width && v == "1"
+        paint.unit_width = v == "1"
+    } else if key == "stroke-miterlimit" {
+        redundant = paint.miter_four && v == "4"
+        paint.miter_four = v == "4"
+    } else if key == "stroke-dashoffset" {
+        redundant = paint.dash_zero && v == "0"
+        paint.dash_zero = v == "0"
+    }
+    paint.plain && redundant
+}
+
+priv fn possible_id(attrs: str) -> bool {
+    attrs.contains(" id") || attrs.contains("\tid") || attrs.contains("\nid") || attrs.contains("\rid") || attrs.contains(":id")
+}
+
+priv fn short_points(v: str, close: bool, fill_only: bool) -> str {
+    let i: u64 = 0
+    let count: u64 = 0
+    while i < v.len() {
+        if space(v.byte(i)) || v.byte(i) == ',' { i += 1; continue }
+        let start = i
+        while i < v.len() && !space(v.byte(i)) && v.byte(i) != ',' { i += 1 }
+        if !exact_line_endpoint(v[start..i]) { return "" }
+        count += 1
+    }
+    if count < 4 || count % 2 != 0 { return "" }
+    let d = "M"
+    d.push(v)
+    if close { d.push("z") }
+    plan_coordinates(compact_path(d), fill_only)
+}
+
+// Empty result requests a complete retry without CSS rewrites. Stop rather
+// than dropping a rule if an element has another possible source of fill.
+priv fn scan(s: str, fills: Map<str, str>, has_styles: bool, mode: u8, mut complete: bool, batch: bool, mut paths: Vec<PathMemo>) -> str fails { std.Malformed } {
+    complete = false
+    let path_slot: u64 = 0
+    let n = s.len()
+    let out = std.text.with_capacity(n)
+    let inline = fills.len() != 0
+    let rewrite = !has_styles || inline
+    let classes_only = has_styles && !inline && safe_class_css(s)
+    let static_values = rewrite || classes_only
+    let grid: i64 = if mode == 0 { 0 } else { document_grid(s, mode) }
+    let logo = mode == 4 || mode == 5 || mode == 6 || mode == 7 || mode == 8 && s.len() >= 180
+    let rects = rewrite && s.contains("<rect") && !s.contains("stroke") && !s.contains("marker-") && !s.contains("<marker")
+        && !s.contains("transform") && !s.contains("style=") && !s.contains("<use")
+        && !s.contains("clip-path") && !s.contains("<filter") && !s.contains("filter=") && !s.contains("<mask") && !s.contains("mask=")
+    let stack: Vec<str> = []
+    let sensitive: u64 = 0
+    let ancestry: Vec<Paint> = []
+    let textual = s.contains("<text") || s.contains("<tspan") || s.contains("<metadata") || s.contains("<title") || s.contains("<desc")
+    let preserve = textual && s.contains("xml:space")
+    let uses = s.contains("<use")
+    let css_attrs = !inline && s.contains("style") && (s.contains("style=") || s.contains("style ") || s.contains("style\t") || s.contains("style\n") || s.contains("style\r"))
+    let preserve_ids = uses || !s.contains("id") || s.contains("href") || s.contains("url")
+        || s.contains("aria-") || s.contains("&") || s.contains("metadata") || s.contains("(") && mixed_url(s)
+    let no_hooks = static_values && !preserve_ids && !s.contains("role=") && !s.contains("xml:id") && !s.contains("\\")
+    let allow_points = rewrite && !css_attrs && !s.contains("marker-start") && !s.contains("marker-mid") && !s.contains("marker-end") && !s.contains("<marker")
+    let no_strokes = !s.contains("stroke")
+    let logo_trim = logo && no_strokes && !has_styles && !s.contains("url(")
+    let close_line = allow_points && !uses && !s.contains("pathLength") && !s.contains("<textPath")
+        && !s.contains("<clipPath") && !s.contains("<mask") && !s.contains("<pattern")
+    let fold_groups = static_values && !s.contains("<switch") && !s.contains("transform-origin")
+    let remove_null = allow_points && s.contains("none") && !s.contains("<filter") && !s.contains("filter=")
+        && !s.contains("objectBoundingBox") && !s.contains("<mask") && !s.contains("mask=") && !s.contains("<gradient")
+        && !s.contains("Gradient") && !s.contains("<pattern") && !s.contains("<switch")
+    let can_drop_winding = rewrite && !css_attrs && s.contains("nonzero") && !s.contains("evenodd")
+    let can_drop_cap = rewrite && !css_attrs && s.contains("butt") && !s.contains("round") && !s.contains("square")
+    let can_drop_join = rewrite && !css_attrs && s.contains("miter") && !s.contains("round") && !s.contains("bevel") && !s.contains("arcs")
+    let simple = rewrite && !css_attrs && !uses
+    let clip_rule_unused = rewrite && !s.contains("<clipPath")
+    let shapes = mode != 0 && allow_shapes(s)
+    let allow_lines = !shapes && allow_points && simple && !inline && s.contains("<line") && !s.contains("url(") && !s.contains("<switch")
+    let miter_unused = simple && s.contains("stroke-miterlimit")
+    let export_ids = classes_only && !s.contains("aria-") && !s.contains("&") && !s.contains("href")
+    let attrs = ""
+    let seen = false
+    let i: u64 = 0
+    while i < n {
+        let p = std.bytes.find_byte(s, i, n, '<')
+        if p > i {
+            if skip_space(s, i) < p {
+                if stack.len() == 0 { fail std.Malformed { at: i } }
+                out.push(s[i..p])
+            } else if stack.len() != 0 && (sensitive != 0 || preserve) {
+                out.push(s[i..p])
+            }
+        }
+        if p == n { break }
+        if s[p..n].starts_with("<!--") {
+            let end = s.find_from("-->", p + 4) ?? n
+            if end == n { fail std.Malformed { at: p } }
+            let note = s[p..end + 3]
+            if note.starts_with("<!--!") || note.contains("opyright") || note.contains("icense") || note.contains("SPDX") {
+                out.push(note)
+            }
+            i = end + 3
+            continue
+        }
+        if p == 0 && s[p..n].starts_with("<?xml ") {
+            let end = s.find_from("?>", p + 6) ?? n
+            if end == n { fail std.Malformed { at: p } }
+            let decl = s[p..end + 2]
+            if decl != "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" && decl != "<?xml version=\"1.0\"?>" && decl != "<?xml version=\"1.0\" encoding=\"utf-8\"?>" {
+                out.push(decl)
+            }
+            i = end + 2
+            continue
+        }
+        if p + 1 >= n { fail std.Malformed { at: p } }
+        if s.byte(p + 1) == '!' || s.byte(p + 1) == '?' { return s.clone() }
+        let closing = s.byte(p + 1) == '/'
+        let start = if closing { p + 2 } else { p + 1 }
+        let end = name_end(s, start)
+        if end == start || end >= n { fail std.Malformed { at: start } }
+        let tag = s[start..end]
+        i = skip_space(s, end)
+        if closing {
+            if i >= n || s.byte(i) != '>' || stack.len() == 0 { fail std.Malformed { at: p } }
+            let expected = stack.pop() ?? ""
+            if expected != tag { fail std.Malformed { at: p } }
+            if keep_text(tag) { sensitive -= 1 }
+            let prior = ancestry.pop() ?? Paint {}
+            if !prior.anonymous {
+                out.push(s[p..end])
+                out.push(">")
+            }
+            i += 1
+            continue
+        }
+        if stack.len() == 0 {
+            if seen || tag != "svg" { fail std.Malformed { at: p } }
+            seen = true
+        }
+        if tag.contains(":") || tag == "script" || tag == "foreignObject" || tag == "set"
+            || tag.starts_with("animate") || tag == "discard" { return s.clone() }
+        if inline && tag == "style" {
+            let stop = s.find_from("</style>", end) ?? n
+            if stop == n { fail std.Malformed { at: p } }
+            i = stop + 8
+            continue
+        }
+        if rects && tag == "rect" && (stack.len() == 1 || (stack.len() > 1 && ancestry[ancestry.len() - 1].anonymous)) {
+            let next = rect_path(s, i, fills, mut out)
+            if next != 0 {
+                i = next
+                continue
+            }
+        }
+        let paint = if ancestry.is_empty() { Paint { plain: rewrite && !css_attrs } } else { ancestry[ancestry.len() - 1] }
+        paint.top_level = stack.len() == 1 || paint.top_level && paint.anonymous
+        paint.anonymous = false
+        if tag == "symbol" || tag == "defs" || tag == "mask" || tag == "clipPath" || tag == "marker" || tag == "pattern" { paint.plain = false }
+        // A referenced element inherits from the use instance. Stop assuming
+        // default paint at the start of any potentially referenced subtree.
+        if uses && paint.plain && possible_id(s[end..tag_end(s, end)]) {
+            paint.plain = false
+        }
+        let no_bbox = remove_null && (tag == "path" || tag == "polygon" || tag == "polyline" || shapes && (tag == "line" || tag == "rect")) && sensitive == 0 && (paint.plain || paint.top_level)
+        let round_join = false
+        let unreferenced = true
+        let converted = false
+        attrs.clear()
+        while i < n && s.byte(i) != '/' && s.byte(i) != '>' {
+            let key_start = i
+            let key_end = name_end(s, i)
+            if key_end == key_start { fail std.Malformed { at: i } }
+            let key = s[key_start..key_end]
+            if key.starts_with("on") || key == "xmlns" && tag != "svg" { return s.clone() }
+            if inline && (key == "style" || key == "fill" || key == "href" || key == "xlink:href") { return "" }
+            i = skip_space(s, key_end)
+            if i >= n || s.byte(i) != '=' { fail std.Malformed { at: i } }
+            i = skip_space(s, i + 1)
+            if i >= n || (s.byte(i) != 34 && s.byte(i) != 39) { fail std.Malformed { at: i } }
+            let quote = s.byte(i)
+            let stop = std.bytes.find_byte(s, i + 1, n, quote)
+            if stop == n { fail std.Malformed { at: i } }
+            let v = s[i + 1..stop]
+            i = skip_space(s, stop + 1)
+            if inline && key == "class" {
+                if fills.get_view(v) is .Some(colour) {
+                    attrs.push(" fill=\"")
+                    put_colour(mut attrs, colour)
+                    attrs.push("\"")
+                    continue
+                }
+                // A list, escaped class, or whitespace can hide a match.
+                if v.contains("&") || v.contains(" ") || v.contains("\n") || v.contains("\r") || v.contains("\t") { return "" }
+            }
+            if key == "id" {
+                if no_hooks && tag != "title" && tag != "desc" && tag != "rect" && sensitive == 0 { continue }
+                unreferenced = false
+            }
+            if static_values && sensitive == 0 {
+                if logo && tag == "path" && key == "style" && !has_styles && logo_typography(v) { continue }
+                if logo && tag == "stop" && key == "offset" && (v == "0" || v == "0%") && !has_styles && !css_attrs { continue }
+                if key == "id" && export_ids && (v.starts_with("XMLID_") || v.starts_with("Layer_")) && !s.contains("#$v") { continue }
+                if key == "xml:space" && !textual { continue }
+                if key == "xmlns:xlink" && !s.contains("xlink:") { continue }
+                if key == "version" && tag == "svg" && (v == "1.1" || v == "1.0") { continue }
+                if key == "style" && tag == "svg" && v.starts_with("enable-background:new ") && !v.contains(";") && !s.contains("filter") { continue }
+                if key == "type" && tag == "style" && v == "text/css" && classes_only { continue }
+            }
+            if rewrite && sensitive == 0 {
+                if key == "class" && !inline { continue }
+                if key == "clip-rule" && clip_rule_unused { continue }
+                if miter_unused && (tag == "path" || tag == "polyline" || tag == "polygon" || tag == "rect" || tag == "line") {
+                    if key == "stroke-linejoin" && (v == "round" || v == "bevel") { round_join = true }
+                    if key == "stroke-miterlimit" && round_join { continue }
+                }
+                if key == "opacity" && v == "1" && !css_attrs { continue }
+                if key == "fill-rule" && v == "nonzero" && can_drop_winding { continue }
+                if key == "stroke-linecap" && v == "butt" && can_drop_cap { continue }
+                if key == "stroke-linejoin" && v == "miter" && can_drop_join { continue }
+                if (key == "x" || key == "y") && (v == "0" || v == "0px") && (tag == "use" || tag == "rect" || tag == "svg" || tag == "image") { continue }
+                if key == "d" && (tag == "polygon" || tag == "polyline") { return s.clone() }
+                if key == "points" && (tag == "polyline" || tag == "polygon") && allow_points && !shapes {
+                    let fill_only = close_line && paint.stroke_off && paint.plain && (no_strokes || !s[i..tag_end(s, i)].contains("stroke"))
+                    let d = short_points(v, tag == "polygon", fill_only)
+                    if !d.is_empty() {
+                        attrs.push(" d=\"")
+                        attrs.push(d)
+                        attrs.push("\"")
+                        converted = true
+                        continue
+                    }
+                }
+                if key != "d" && paint_attribute(key, v, mut paint) { continue }
+            }
+            attrs.push(" ")
+            attrs.push(key)
+            attrs.push("=")
+            attrs.push(if quote == 34 { "\"" } else { "'" })
+            if static_values && tag == "path" && key == "d" {
+                // 0.0.26 rejects a slice passed directly here (view_escapes).
+                let path_data = v.clone()
+                let fill_only = close_line && paint.stroke_off && paint.plain
+                    && (no_strokes || !s[i..tag_end(s, i)].contains("stroke"))
+                // Keep even zero-length stroke segments in the corresponding
+                // fill copy for the alternate proposal. This can expose an
+                // identical outline for the later geometry reuse pass.
+                let shared = mode >= 3 && !no_strokes && s.contains("fill=")
+                // Balanced detail uses the original decimal coordinates. Only
+                // unreferenced fill-only contours may change their first edge.
+                // For medium, single-outline artwork, keep the original
+                // subpath anchors and use the Lossless arithmetic checks.
+                // Bound the extra spelling cost on very large drawings.
+                let chain = mode == 8 && logo_trim && fill_only && path_slot == 0
+                    && path_data.len() >= 512 && path_data.len() <= 8192
+                    && chained_closes(path_data) && fine_fraction(path_data, 2)
+                    && !s[i..n].contains("<path")
+                let unit: i64 = if grid == 0 || chain { 0 }
+                    else if mode == 8 { if no_strokes { -4 } else { -3 } }
+                    else if !logo { grid } else if mode == 6 || mode == 7 { -3 } else if mode == 5 { -2 } else { -1 }
+                let arcs = mode == 8 && (path_data.contains("a") || path_data.contains("A"))
+                let trim = mode != 0 && !chain && !arcs && fill_only && no_strokes && (mode < 5 || logo_trim)
+                let encoded = if batch {
+                    batch_path(mut paths, path_slot, path_data, fill_only && !shared, unit, trim)
+                } else { plan_path(compact_path(path_data), fill_only && !shared, unit, trim) }
+                // Balanced can recover compact decimal path planning for
+                // exporters that mix small scientific literals into paths.
+                // Keep the existing encoding unless the candidate shrinks.
+                if mode == 8 && !chain && (encoded.contains("e") || encoded.contains("E")) {
+                    encoded = exponent_candidate(encoded, fill_only && !shared, unit, trim)
+                }
+                if mode == 8 && trim && no_strokes && !chain && !arcs && !encoded.contains(".")
+                    && !s.contains("transform") {
+                    if encoded.contains("H") || encoded.contains("V") { encoded = absolute_axis_pack(encoded) }
+                    encoded = repeated_integer_lines(encoded)
+                }
+                path_slot += 1
+                if logo_trim && fill_only {
+                    let closed = logo_closes(encoded)
+                    if mode == 7 { attrs.push(lean_path(closed)) }
+                    else if mode == 8 && !chain { attrs.push(rotate_fill(closed, true)) } else { attrs.push(closed) }
+                } else { attrs.push(encoded) }
+            } else if static_values && colour_attr(key) {
+                put_colour(mut attrs, v)
+            } else if static_values && numeric_attr(key) {
+                put_decimal(mut attrs, v)
+            } else {
+                attrs.push(v)
+            }
+            attrs.push(if quote == 34 { "\"" } else { "'" })
+        }
+        if i >= n { fail std.Malformed { at: i } }
+        let leaf = s.byte(i) == '/'
+        if mode >= 3 && leaf && tag == "g" && unreferenced && simple && fold_groups && sensitive == 0
+            && !s.contains("filter") && !s.contains("mask") && !s.contains("clip-path")
+            && !s.contains("aria-") && !s.contains("role=") && !s.contains("href")
+            && !s.contains("url(") && !attrs.contains(":") {
+            if i + 1 >= n || s.byte(i + 1) != '>' { fail std.Malformed { at: i } }
+            i += 2
+            continue
+        }
+        if leaf && no_bbox && unreferenced && paint.stroke_off && paint.fill_off && !inline {
+            if i + 1 >= n || s.byte(i + 1) != '>' { fail std.Malformed { at: i } }
+            i += 2
+            continue
+        }
+        if allow_lines && tag == "line" && leaf && paint.plain && sensitive == 0 && !paint.stroke_off {
+            if line_path_attrs(attrs) is .Some(compact) { attrs = compact; converted = true }
+        }
+        if shapes && !converted && leaf && sensitive == 0
+            && (tag == "line" || tag == "rect" || tag == "polygon" || tag == "polyline") {
+            let solid = close_line && paint.stroke_off && paint.plain
+            let shape = if mode == 8 && !has_styles { shape_path(tag, attrs, solid, 0, true) }
+                else { pack_shape(tag, attrs, solid, grid) }
+            if shape is .Some(packed) {
+                attrs = packed
+                converted = true
+            }
+        }
+        let anonymous = tag == "g" && attrs.is_empty() && fold_groups && sensitive == 0
+        if !anonymous {
+            if converted && leaf { out.push("<path") } else {
+                if converted { return s.clone() }
+                out.push(s[p..end])
+            }
+            out.push(attrs)
+        }
+        if leaf {
+            if i + 1 >= n || s.byte(i + 1) != '>' { fail std.Malformed { at: i } }
+            if !anonymous { out.push("/>") }
+            i += 2
+        } else if i + tag.len() + 4 <= n && s[i + 1..n].starts_with("</")
+            && s[i + 3..n].starts_with(tag) && s.byte(i + 3 + tag.len()) == '>' {
+            if !anonymous { out.push("/>") }
+            i += tag.len() + 4
+        } else {
+            paint.anonymous = anonymous
+            if stack.len() >= MAX_XML_DEPTH { fail std.Malformed { at: p } }
+            ancestry.push(paint)
+            stack.push(tag.clone())
+            if keep_text(tag) { sensitive += 1 }
+            if !anonymous { out.push(">") }
+            i += 1
+        }
+    }
+    if !seen || stack.len() != 0 { fail std.Malformed { at: n } }
+    complete = true
+    out
+}
+
+pub fn optimise(s: str) -> str fails { std.Malformed } {
+    optimise_mode(s, 0)?
+}
+
+pub fn optimise_mode(s: str, mode: u8) -> str fails { std.Malformed } {
+    if mode > 2 { fail std.Malformed { at: 0 } }
+    optimise_internal(s, mode)?
+}
+
+// Auto's extra candidate uses decimal-equivalent command selection without
+// snapping coordinates or moving a decimal factor into a transform. It
+// still requires validation since relative and absolute forms can render
+// differently at finite precision.
+priv fn optimise_internal(s: str, mode: u8) -> str fails { std.Malformed } {
+    let paths: Vec<PathMemo> = []
+    optimise_with_paths(s, mode, false, mut paths)?
+}
+
+priv fn optimise_with_paths(s: str, mode: u8, batch: bool, mut paths: Vec<PathMemo>) -> str fails { std.Malformed } {
+    if s.len() > MAX_SVG_BYTES || !s.contains("<svg") { fail std.Malformed { at: 0 } }
+    if s.contains("<!DOCTYPE") || s.contains("<![CDATA[") || s.starts_with("\u{feff}") { return s.clone() }
+    if mode == 1 && balanced_detail(s) {
+        // The original positions, rather than a rounded intermediate, feed
+        // both encodings. Cache only path text within the current document.
+        let detail = outline_markup(logo_with_paths(s, 8, true, mut paths)?)
+        if detail.contains(" fill=") { detail = outline_palette(detail) }
+        if detail.contains(" stroke-") { detail = stroke_defaults(detail, true) }
+        // Skip a second XML and coordinate pass on small static icons.
+        if detail.len() >= 4096 {
+            let coarse = encode_document(s, 1, true, mut paths)?
+            detail = balanced_choice(coarse, detail)
+        }
+        if detail.contains(" xlink:href=") { detail = local_href(detail) }
+        if detail.ends_with("</defs></svg>") { detail = compact_glyphs(detail) }
+        if detail.contains("enable-background:new ") { detail = static_background(detail) }
+        if detail.contains("<style>") { return group_class_paths(detail) }
+        return share_paint_runs(detail)
+    }
+    encode_document(s, mode, batch, mut paths)?
+}
+
+priv fn encode_document(s: str, mode: u8, batch: bool, mut paths: Vec<PathMemo>) -> str fails { std.Malformed } {
+    let start = s.find("<style") ?? s.len()
+    let fills = css_table(s, start)
+    let complete = false
+    let result = scan(s, fills, start != s.len(), mode, mut complete, batch, mut paths)?
+    if result.is_empty() {
+        result = scan(s, Map.new(), true, mode, mut complete, batch, mut paths)?
+    }
+    if !complete { return s.clone() }
+    // Once a legacy, filter-free root background declaration has gone,
+    // the normal style-free path rules may now be applied safely.
+    if s.contains("style") && s.contains("enable-background:new ") && !result.contains("style") && start == s.len() {
+        result = scan(result, Map.new(), false, mode, mut complete, batch, mut paths)?
+        if !complete { return s.clone() }
+    }
+    if result.contains("<style") {
+        result = export_styles(result)
+    } else if result.len() >= 200 {
+        if result.contains("<symbol ") && result.contains("<use ") { result = direct_paths(result) }
+        if result.contains(" id=") && (result.contains("url(") || result.contains("href=")) {
+            result = if mode == 4 || mode == 5 || mode == 6 || mode == 7 || mode == 8 { logo_refs(result) } else { shorten_refs(result) }
+        } else if result.len() > 450 && result.contains("stroke=") {
+            if result.contains("stroke-width=") && !result.contains("<switch") { result = share_attributes(result) }
+        }
+    }
+    if result.len() > 300 && result.contains("<path ") { result = if mode == 8 { reuse_static(result, true) } else { reuse_paths(result) } }
+    // Group after reuse so newly created instances can share paint too.
+    if result.len() > 320 && result.contains("fill=") && !result.contains("<style")
+        && !result.contains("<switch") && !result.contains("url(") {
+        let first = result.find("fill=") ?? result.len()
+        if (result.find_from("fill=", first + 5) ?? result.len()) != result.len() {
+            let before = result.len()
+            result = share_attributes(result)
+            // Shared paint can leave two paths with identical attributes.
+            // Recheck only files where the paint pass actually saved bytes.
+            if result.len() < before && result.len() > 300 && result.contains("<path ") {
+                result = if mode == 8 { reuse_static(result, true) } else { reuse_paths(result) }
+            }
+        }
+    }
+    if mode == 1 || mode == 2 { result = scale_paths(result, mode) }
+    if result.len() > s.len() { return s.clone() }
+    result
+}
+
+test "default paint can be dropped outside a use target but stays inside it" {
+    let src = r#"<svg><path stroke-miterlimit="4" stroke-dashoffset="0" d="M0 0"/><g fill="black" id="a"><path fill="black" d="M0 0"/></g><use href='#a' fill="red"/></svg>"#
+    let out = optimise(src)?
+    assert out == r#"<svg><path d="M0 0"/><g fill="black" id="a"><path fill="black" d="M0 0"/></g><use href='#a' fill="red"/></svg>"#
+    let inherited = r#"<svg stroke-miterlimit="10" stroke-dashoffset="3"><path stroke-miterlimit="4" stroke-dashoffset="0" d="M0 0"/></svg>"#
+    assert optimise(inherited)? == inherited
+}

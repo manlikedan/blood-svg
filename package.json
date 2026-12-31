@@ -1,0 +1,48 @@
+{
+  "name": "blood-svg",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "sh scripts/build.sh",
+    "fixtures": "node bench/corpus.mjs",
+    "bench": "node bench/run.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "verify": "node bench/quality.mjs",
+    "install:blood": "sh scripts/install-blood.sh",
+    "check": "sh scripts/check.sh",
+    "optimise": "node scripts/verified.mjs",
+    "check:release": "node scripts/check-release.mjs",
+    "web": "node web/server.mjs",
+    "test:web": "node --test web/server.test.mjs",
+    "build:wasm": "sh scripts/build-wasm.sh",
+    "package:web": "node scripts/package-web.mjs",
+    "web:wasm": "node web/static-server.mjs",
+    "test:wasm": "node --test web/wasm/engine.test.mjs",
+    "package:vercel": "node scripts/package-vercel.mjs"
+  },
+  "devDependencies": {
+    "@oxvg/napi": "0.0.11",
+    "@resvg/resvg-js": "2.6.2",
+    "koffi": "3.6.0",
+    "pngjs": "7.0.0",
+    "sax": "1.6.1",
+    "svgo": "4.1.0"
+  },
+  "description": "Native static SVG optimizer with optional visual verification and a local web tool.",
+  "overrides": {
+    "svgo": {
+      "css-select": "7.0.0",
+      "css-what": "8.1.0",
+      "domutils": "4.1.2"
+    },
+    "css-select": {
+      "css-what": "8.1.0",
+      "domutils": "4.1.2"
+    }
+  },
+  "license": "MIT"
+}

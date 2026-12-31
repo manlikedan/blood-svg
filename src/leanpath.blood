@@ -1,0 +1,244 @@
+namespace svgopt
+
+// After logo_closes and under its fill-only guards. The
+// implicit edge of a filled contour is a straight line from end to start.
+// Swap it with a different straight edge, never reversing the traversal.
+// Auto screens rotations. Balanced restricts them before encoding.
+@derive(Copy)
+priv struct LeanEdge {
+    from: u64 = 0,
+    to: u64 = 0,
+    cmd: u8 = 0,
+    ax: i64 = 0,
+    ay: i64 = 0,
+    bx: i64 = 0,
+    by: i64 = 0
+}
+
+priv fn lean_number(d: str, mut at: u64) -> i64 {
+    if at < d.len() && d.byte(at) == ' ' { at += 1 }
+    read_fixed(d, mut at)
+}
+
+priv fn lean_command(mut out: str, cmd: u8, x: i64, y: i64) {
+    out.clear()
+    out.push_byte(cmd & 127)
+    let op = cmd & 223
+    if op != 'V' { put_fixed(mut out, x) }
+    if op != 'H' {
+        if op != 'V' && y >= 0 && !(x % GRID != 0 && y > 0 && y < GRID) { out.push(" ") }
+        put_fixed(mut out, y)
+    }
+}
+
+// Select the cheaper base for a move or the old closing line. Arithmetic
+// remains in billionths. No reconstruction of the intervening curves.
+priv fn lean_shortest(mut out: str, mut alt: str, cmd: u8, x: i64, y: i64, px: i64, py: i64) {
+    lean_command(mut out, cmd, x, y)
+    if px == 0 && py == 0 { return }
+    lean_command(mut alt, cmd ^ 32, x - px, y - py)
+    if alt.len() < out.len() {
+        out.clear()
+        out.push(alt)
+    }
+}
+
+// A cut within an implicit run must reinstate its command. A leading
+// space is replaced by the command and thus costs no extra byte.
+priv fn lean_extra(d: str, start: u64, stop: u64) -> u64 {
+    if start < stop && d.byte(start) != ' ' && !path_is_command(d.byte(start)) { 1 } else { 0 }
+}
+
+priv fn lean_span(mut out: str, d: str, start: u64, stop: u64, cmd: u8) {
+    if start >= stop { return }
+    let i = start
+    if !path_is_command(d.byte(i)) {
+        out.push_byte(cmd & 127)
+        if d.byte(i) == ' ' { i += 1 }
+    }
+    out.push(d[i..stop])
+}
+
+priv fn lean_path(d: str) -> str {
+    rotate_fill(d, false)
+}
+
+priv fn rotate_fill(d: str, guarded: bool) -> str {
+    let n = d.len()
+    if n < 10 || n > 131072 || d.contains("e") || d.contains("E") { return d.clone() }
+    let arc_path = guarded && (d.contains("a") || d.contains("A"))
+    let out = std.text.with_capacity(n)
+    let incoming = ""
+    let carry = ""
+    let bridge = ""
+    let jump = ""
+    let move_text = ""
+    let best_move = ""
+    let alt = ""
+    let i: u64 = 0
+    let x: i64 = 0
+    let y: i64 = 0
+    let emitted_x: i64 = 0
+    let emitted_y: i64 = 0
+    while i < n {
+        let start = i
+        let m = d.byte(i)
+        if m != 'M' && m != 'm' { return d.clone() }
+        i += 1
+        let mx = lean_number(d, mut i)
+        let my = lean_number(d, mut i)
+        if mx == SKIP_NUMBER || my == SKIP_NUMBER { return d.clone() }
+        let sx = if m == 'M' { mx } else { x + mx }
+        let sy = if m == 'M' { my } else { y + my }
+        if sx < -LIMIT || sx > LIMIT || sy < -LIMIT || sy > LIMIT { return d.clone() }
+        let body = i
+        incoming.clear()
+        if carry.len() == 0 { incoming.push(d[start..body]) }
+        else { incoming.push(carry); carry.clear() }
+        x = sx
+        y = sy
+        let implicit = if m == 'M' { 'L' } else { 'l' }
+        let cmd = implicit
+        let edges: Vec<LeanEdge> = []
+        while i < n {
+            let from = i
+            let c = d.byte(i)
+            if c == 'M' || c == 'm' || c == 'Z' || c == 'z' { break }
+            if path_is_command(c) { cmd = c; i += 1 }
+            let op = cmd & 223
+            let arity = path_arity(cmd)
+            if arity == 0 { return d.clone() }
+            let ax = x
+            let ay = y
+            for k in 0..arity {
+                if op == 'A' && (k == 3 || k == 4) {
+                    if i < n && d.byte(i) == ' ' { i += 1 }
+                    if i == n || (d.byte(i) != '0' && d.byte(i) != '1') { return d.clone() }
+                    i += 1
+                    continue
+                }
+                let v = lean_number(d, mut i)
+                if v == SKIP_NUMBER { return d.clone() }
+                if op == 'H' || k + 2 == arity { x = if op == cmd { v } else { ax + v } }
+                else if k + 1 == arity { y = if op == cmd { v } else { ay + v } }
+            }
+            if x < -LIMIT || x > LIMIT || y < -LIMIT || y > LIMIT { return d.clone() }
+            // Bound work per contour. Only record offsets and the two
+            // endpoints, never a copy of the path for each possible cut.
+            if edges.len() < 256 && (op == 'L' || op == 'H' || op == 'V') {
+                edges.push(LeanEdge { from, to: i, cmd, ax, ay, bx: x, by: y })
+            }
+        }
+        let stop = i
+        let closed = i < n && (d.byte(i) == 'z' || d.byte(i) == 'Z')
+        if closed { i += 1 }
+        if i < n && d.byte(i) != 'M' && d.byte(i) != 'm' { return d.clone() }
+        let old_x = if closed { sx } else { x }
+        let old_y = if closed { sy } else { y }
+        // A following relative move depends on the very edge we cut.
+        // Price and rewrite that move as part of the current decision.
+        let relative = i < n && d.byte(i) == 'm'
+        let next = i
+        let tx: i64 = 0
+        let ty: i64 = 0
+        if relative {
+            next += 1
+            let dx = lean_number(d, mut next)
+            let dy = lean_number(d, mut next)
+            if dx == SKIP_NUMBER || dy == SKIP_NUMBER { return d.clone() }
+            tx = old_x + dx
+            ty = old_y + dy
+        }
+        let best = incoming.len() + next - body
+        let chosen = LeanEdge {}
+        bridge.clear()
+        let joined = x == sx && y == sy
+        if !joined && edges.len() != 0 {
+            let kind = if y == sy { 'H' } else if x == sx { 'V' } else { 'L' }
+            lean_shortest(mut bridge, mut alt, kind, sx, sy, x, y)
+        }
+        // S/T at the old start expects an empty control history. With
+        // no bridging line, conservatively leave such a contour intact.
+        let smooth = body < stop && ((d.byte(body) & 223) == 'S' || (d.byte(body) & 223) == 'T')
+        // Arc conversion can leave an inexact endpoint. Never cut into
+        // one of these contours or change its incoming relative move.
+        let arc = arc_path && (d[start..stop].contains("a") || d[start..stop].contains("A"))
+        // The last relative control of a fine, closed cubic can drift
+        // when it is accumulated from a different starting point.
+        let end_curve = cmd == 'c' || cmd == 's'
+        let protect = guarded && joined && end_curve && fine_fraction(d[start..stop], 2)
+        let linked_arc = false
+        if relative && arc_path {
+            let last = next
+            while last < n && (d.byte(last) & 223) != 'M' { last += 1 }
+            linked_arc = d[next..last].contains("a") || d[next..last].contains("A")
+        }
+        if (!joined || !smooth) && !protect && !arc && !linked_arc {
+            for j in 0..edges.len() {
+                let e = edges[j]
+                let size = e.from - body + (stop - e.to) + bridge.len()
+                size += lean_extra(d, body, e.from) + lean_extra(d, e.to, stop)
+                if size + 3 >= best { continue }
+                lean_shortest(mut move_text, mut alt, 'M', e.bx, e.by, emitted_x, emitted_y)
+                size += move_text.len()
+                if size >= best { continue }
+                if relative {
+                    lean_command(mut jump, 'm', tx - e.ax, ty - e.ay)
+                    // If m was followed by an implicit .fraction, the new
+                    // last operand might no longer contain a decimal point.
+                    if next < n && d.byte(next) == '.' && (ty - e.ay) % GRID == 0 { jump.push(" ") }
+                    size += jump.len()
+                }
+                if size < best {
+                    best = size
+                    chosen = e
+                    best_move.clear()
+                    best_move.push(move_text)
+                    if relative { carry.clear(); carry.push(jump) }
+                }
+            }
+        }
+        if chosen.to == 0 {
+            out.push(incoming)
+            out.push(d[body..i])
+            emitted_x = old_x
+            emitted_y = old_y
+        } else {
+            out.push(best_move)
+            lean_span(mut out, d, chosen.to, stop, chosen.cmd)
+            out.push(bridge)
+            lean_span(mut out, d, body, chosen.from, implicit)
+            emitted_x = chosen.ax
+            emitted_y = chosen.ay
+        }
+        x = old_x
+        y = old_y
+    }
+    if out.len() < n { out } else { d.clone() }
+}
+
+test "lean outlines retain winding and restore implicit line commands" {
+    assert lean_path("M100 100 0 0h100") == "M0 0h100V100"
+    assert lean_path("M100 100 0 0 100 0") == "M0 0L100 0V100"
+    assert lean_path("M100 100 0 0h100zm2 2h2v2") == "M0 0h100V100m2 2h2v2"
+    assert lean_path("M100 100 0 0h100m2 2c2 4 5 6 7 9") == "M0 0h100V100m2-98c2 4 5 6 7 9"
+}
+
+test "lean outlines preserve curve runs and reject ambiguous or unsupported data" {
+    assert lean_path("M100 100 0 0s10 20 100 100") == "M0 0s10 20 100 100"
+    assert lean_path("M100 100 0 0a5 5 0 01100 100") == "M0 0a5 5 0 01100 100"
+    let smooth = "M100 100S1 2 0 0L100 100"
+    assert lean_path(smooth) == smooth
+    let precise = "M100 100 0 .1234567891h100"
+    assert lean_path(precise) == precise
+    let reset = "M100 100 0 0zh100"
+    assert lean_path(reset) == reset
+}
+
+test "Balanced pins the incoming move to an arc and fine cubic closures" {
+    let next = "M100 100 0 0h100zm2 2a1 1 0 002 0"
+    assert rotate_fill(next, true) == next
+    let contour = "M100 100 0 0h100c.001 0 1 1 0 100"
+    assert rotate_fill(contour, true) == contour
+    assert rotate_fill("M100 100 0 0h100", true) == "M0 0h100V100"
+}

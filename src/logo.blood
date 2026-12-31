@@ -1,0 +1,271 @@
+namespace svgopt
+
+// Inkscape can serialize typography defaults on every outline. Only omit
+// an entire list if every declaration is a known default on a path.
+priv fn logo_typography(css: str) -> bool {
+    if !css.contains("font-variant-") { return false }
+    let i: u64 = 0
+    while i < css.len() {
+        let end = std.bytes.find_byte(css, i, css.len(), ';')
+        let prop = css[i..end]
+        if prop != "line-height:normal" && prop != "font-variant-ligatures:normal"
+            && prop != "font-variant-position:normal" && prop != "font-variant-caps:normal"
+            && prop != "font-variant-numeric:normal" && prop != "font-variant-alternates:normal"
+            && prop != "font-variant-east-asian:normal" && prop != "font-feature-settings:normal"
+            && prop != "font-variation-settings:normal" && prop != "text-indent:0"
+            && prop != "text-align:start" && prop != "text-decoration-line:none"
+            && prop != "text-decoration-style:solid" && prop != "text-decoration-color:#000"
+            && prop != "text-transform:none" && prop != "text-orientation:mixed"
+            && prop != "white-space:normal" && prop != "shape-padding:0" && prop != "shape-margin:0"
+            && prop != "inline-size:0" && prop != "isolation:auto" && prop != "mix-blend-mode:normal"
+            && prop != "solid-color:#000" && prop != "solid-opacity:1" { return false }
+        i = end + 1
+    }
+    true
+}
+
+// A filled contour closes implicitly. A relative move after close uses the
+// subpath start as its origin, so test the *emitted* command, not the source.
+priv fn logo_closes(d: str) -> str {
+    let n = d.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    let out = ""
+    while i < n {
+        let c = d.byte(i)
+        if (c == 'z' || c == 'Z') && (i + 1 == n || d.byte(i + 1) == 'M') {
+            out.push(d[from..i])
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(d[from..n])
+    out
+}
+
+// Only for the standalone image pipeline. Do not edit embedded styles,
+// nested SVGs, text layout, titles, desc or accessibility attributes.
+priv fn logo_root(s: str) -> str {
+    let layout = " style=\"flex:none;line-height:1\""
+    let at = s.find(layout) ?? s.len()
+    if at == s.len() || !s.starts_with("<svg ") || (s.find(">") ?? 0) < at
+        || s.contains("<text") || s.contains("<foreignObject") || s.contains("<style")
+        || s.contains("<script") || s.contains("<animate") || s.contains("<set") { return s.clone() }
+    let out = s[0..at].clone()
+    out.push(s[at + layout.len()..s.len()])
+    out
+}
+
+// Compact one ordinary SVG transform at a time. Preserve composition order,
+// never multiply matrices, and bail on units, exponents or unusual grammar.
+priv fn logo_transform(v: str) -> str {
+    let n = v.len()
+    if n < 8 || n > 256 { return v.clone() }
+    let i = skip_space(v, 0)
+    let out = ""
+    while i < n {
+        let start = i
+        while i < n && ascii_letter(v.byte(i)) { i += 1 }
+        let op = v[start..i]
+        i = skip_space(v, i)
+        if i >= n || v.byte(i) != '(' { return v.clone() }
+        i = skip_space(v, i + 1)
+        let nums: Vec<str> = []
+        while i < n {
+            if nums.len() == 6 { return v.clone() }
+            let p = i
+            if v.byte(i) == '-' { i += 1 }
+            let whole = i
+            while i < n && digit(v.byte(i)) { i += 1 }
+            if i < n && v.byte(i) == '.' {
+                i += 1
+                let frac = i
+                while i < n && digit(v.byte(i)) { i += 1 }
+                if i == frac { return v.clone() }
+            } else if whole == i { return v.clone() }
+            let num = ""
+            put_decimal(mut num, v[p..i])
+            nums.push(num)
+            let next = skip_space(v, i)
+            if next == n { return v.clone() }
+            if v.byte(next) == ')' { i = next; break }
+            if v.byte(next) == ',' { i = skip_space(v, next + 1) }
+            else if next != i { i = next }
+            else { return v.clone() }
+        }
+        if i >= n || v.byte(i) != ')' { return v.clone() }
+        let count = nums.len()
+        let name = op.clone()
+        let offset: u64 = 0
+        let step: u64 = 1
+        if op == "matrix" && count == 6 {
+            if nums[1] == "0" && nums[2] == "0" {
+                if nums[0] == "1" && nums[3] == "1" {
+                    name = "translate"
+                    offset = 4
+                    count = 2
+                } else if nums[4] == "0" && nums[5] == "0" {
+                    name = "scale"
+                    step = 3
+                    count = 2
+                }
+            }
+        } else if op == "rotate" && (count == 1 || count == 3) {
+            if count == 3 && nums[1] == "0" && nums[2] == "0" { count = 1 }
+        } else if op == "translate" || op == "scale" {
+            if count != 1 && count != 2 { return v.clone() }
+        } else if (op != "skewX" && op != "skewY") || count != 1 { return v.clone() }
+        if count == 2 && (name == "translate" && nums[offset + 1] == "0"
+            || name == "scale" && nums[0] == nums[step]) { count = 1 }
+        if !out.is_empty() { out.push(" ") }
+        out.push(name)
+        out.push("(")
+        for j in 0..count {
+            if j != 0 { out.push(" ") }
+            out.push(nums[offset + j * step])
+        }
+        out.push(")")
+        i = skip_space(v, i + 1)
+        if i < n && v.byte(i) == ',' {
+            i = skip_space(v, i + 1)
+            if i == n { return v.clone() }
+        }
+    }
+    if !out.is_empty() && out.len() < n { out } else { v.clone() }
+}
+
+// Work on the compact, already selected representation. Never interpret
+// strings resembling attributes inside titles, descriptions or CSS.
+priv fn logo_attributes(s: str) -> str {
+    if s.contains("<!") || s.contains("<?") || s.contains("&") || s.contains("style")
+        || s.contains("<script") || s.contains("<set") || s.contains("<animate")
+        || s.contains("<foreignObject") || s.contains("<metadata") || s.contains(" on")
+        || s.contains(" class=") || s.contains("xml:base") { return s.clone() }
+    let defaults = !s.contains("href")
+    let n = s.len()
+    let out = std.text.with_capacity(n)
+    let at: u64 = 0
+    let copied: u64 = 0
+    while at < n {
+        let p = std.bytes.find_byte(s, at, n, '<')
+        if p == n { break }
+        at = p + 1
+        if at == n || s.byte(at) == '/' { continue }
+        let i = name_end(s, at)
+        let tag = s[at..i]
+        let gradient = tag == "linearGradient" || tag == "radialGradient"
+        if !gradient && tag != "g" && tag != "use" && tag != "path" && tag != "rect"
+            && tag != "ellipse" && tag != "circle" && tag != "line" && tag != "polyline"
+            && tag != "polygon" && tag != "stop" { continue }
+        let end = end_tag(s, i)
+        if end == n { return s.clone() }
+        at = end + 1
+        let attrs = s[i..end]
+        if !gradient && tag != "stop" && !attrs.contains(" transform=") { continue }
+        let bbox = gradient && !attrs.contains("gradientUnits")
+        while i < end && s.byte(i) == ' ' {
+            let e = name_end(s, i + 1)
+            if e + 2 >= end || s.byte(e) != '=' { return s.clone() }
+            let q = s.byte(e + 1)
+            if q != 34 && q != 39 { return s.clone() }
+            let stop = std.bytes.find_byte(s, e + 2, end, q)
+            if stop == end { return s.clone() }
+            let k = s[i + 1..e]
+            let v = s[e + 2..stop]
+            if defaults && gradient && gradient_default(tag, k, v, bbox) {
+                out.push(s[copied..i])
+                copied = stop + 1
+            } else if tag == "stop" && k == "offset" && v == "100%" {
+                out.push(s[copied..e + 2])
+                out.push("1")
+                copied = stop
+            } else if k == "transform" || gradient && k == "gradientTransform" {
+                // Keep the owned argument alive across the call. The Blood
+                // compiler rejects passing this borrowed attribute slice.
+                let transform_text = v.clone()
+                let compact = logo_transform(transform_text)
+                if compact.len() < v.len() {
+                    out.push(s[copied..e + 2])
+                    out.push(compact)
+                    copied = stop
+                }
+            }
+            i = stop + 1
+        }
+    }
+    if copied == 0 { return s.clone() }
+    out.push(s[copied..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+priv fn logo_proposal(s: str) -> str fails { std.Malformed } {
+    logo_proposal_mode(s, 4)?
+}
+
+priv fn logo_proposal_mode(s: str, mode: u8) -> str fails { std.Malformed } {
+    let paths: Vec<PathMemo> = []
+    logo_with_paths(s, mode, false, mut paths)?
+}
+
+priv fn logo_with_paths(s: str, mode: u8, batch: bool, mut paths: Vec<PathMemo>) -> str fails { std.Malformed } {
+    let result = if s.contains("flex:none") {
+        optimise_with_paths(logo_root(s), mode, batch, mut paths)?
+    } else { optimise_with_paths(s, mode, batch, mut paths)? }
+    if result.contains("<linearGradient") || result.contains("<radialGradient") {
+        result = logo_gradients(result)
+        result = logo_attributes(result)
+    } else if result.contains(" transform=") {
+        result = logo_attributes(result)
+    }
+    if result.len() >= s.len() { return s.clone() }
+    result
+}
+
+test "compact exact transforms preserve order and reject unknown grammar" {
+    assert logo_transform("matrix(1, 0, 0, 1, 3.0, 0) scale(0.50,0.5)") == "translate(3) scale(.5)"
+    assert logo_transform("matrix(2 0 0 -3 0 0)") == "scale(2 -3)"
+    assert logo_transform("rotate(90, 0, 0)") == "rotate(90)"
+    assert logo_transform("translate(2px,0)") == "translate(2px,0)"
+    assert logo_transform("scale(1.00,,1)") == "scale(1.00,,1)"
+    assert logo_transform("translate(3, 0) unknown(1)") == "translate(3, 0) unknown(1)"
+}
+
+test "logo attributes keep gradient overrides, text and CSS intact" {
+    let a = "<svg><title> transform='scale(2 2)'</title><g transform='scale(2 2)'><linearGradient x1='0%' x2='1'><stop offset='100%'/></linearGradient></g></svg>"
+    assert logo_attributes(a) == "<svg><title> transform='scale(2 2)'</title><g transform='scale(2)'><linearGradient><stop offset='1'/></linearGradient></g></svg>"
+    let b = "<svg><linearGradient id='a' x1='5'/><linearGradient href='#a' x1='0%'/></svg>"
+    let c = "<svg><style>g{fill:red}</style><g transform='scale(2 2)'/></svg>"
+    assert logo_attributes(b) == b
+    assert logo_attributes(c) == c
+}
+
+// Auto may select this only after exact comparisons in both renderers.
+@export("svgopt_logo")
+pub fn logo_auto(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = logo_proposal(source) catch { std.Malformed { .. } => { return 0 } }
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}
+
+test "Implicit close preserves the pen of relative subpaths and stroked contours" {
+    assert logo_typography("font-variant-caps:normal;text-indent:0")
+    assert !logo_typography("font-variant-caps:normal;fill:red")
+    assert logo_closes("M0 0h4v4Zm3 0h1v1zM8 8h2v2z") == "M0 0h4v4Zm3 0h1v1M8 8h2v2"
+    let s = r#"<svg viewBox="0 0 24 24"><path stroke="red" d="M0 0h4v4Z"/></svg>"#
+    assert logo_proposal(s)?.contains("h4v4Z")
+    let t = r#"<svg style="flex:none;line-height:1"><text>name</text></svg>"#
+    assert logo_root(t) == t
+    assert plan_path("M100 200A5 5 0 01101 202", false, -1, false) == "M100 200a5 5 0 011 2"
+}
+
+// A proposal only. The caller requires exact pixels before accepting it.
+@export("svgopt_precise")
+pub fn precise_auto(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = logo_proposal_mode(source, 5) catch { std.Malformed { .. } => { return 0 } }
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}

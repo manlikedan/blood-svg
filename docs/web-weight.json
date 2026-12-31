@@ -1,0 +1,21 @@
+{
+  "settings": {
+    "gzipLevel": 6,
+    "brotliQuality": 5
+  },
+  "totals": {
+    "balanced": {
+      "count": 7074,
+      "raw": 17789417,
+      "gzip": 8012356,
+      "brotli": 7813846
+    },
+    "oxvg": {
+      "count": 7074,
+      "raw": 16799418,
+      "gzip": 7415890,
+      "brotli": 7225446
+    }
+  },
+  "maxPeakBytes": 75132928
+}

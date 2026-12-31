@@ -1,0 +1,11 @@
+namespace svgopt
+
+// Bound public allocations before copying caller-provided slices. These are
+// resource guardrails, not an SVG sanitizer or a substitute for sandboxing.
+const MAX_SVG_BYTES: u64 = 16777216
+const MAX_XML_DEPTH: u64 = 256
+const MAX_PIXEL_BYTES: u64 = 67108864
+
+priv fn allowed_input(src: [u8]) -> bool {
+    src.len() != 0 && src.len() <= MAX_SVG_BYTES
+}

@@ -1,0 +1,14 @@
+namespace svgopt
+
+// Auto only. Require exact pixels on every resolution and both renderers.
+@export("svgopt_lean")
+pub fn lean_auto(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = logo_proposal_mode(source, 7) catch { std.Malformed { .. } => { return 0 } }
+    result = outline_markup(result)
+    if result.contains(" fill=") { result = outline_palette(result) }
+    if result.contains("stroke-") { result = lean_paint(result) }
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}

@@ -1,0 +1,28 @@
+namespace svgopt
+
+// With successive relative moves after a close, the next origin is
+// calculated from the old subpath start. Replacing the closing edge or
+// rebasing the start can propagate rounding differences across contours.
+priv fn chained_closes(d: str) -> bool {
+    let n = d.len()
+    let i: u64 = 0
+    let seen = false
+    while i < n {
+        let move_at = std.bytes.find_byte(d, i, n, 'm')
+        if move_at == n { break }
+        let j = move_at
+        while j > 0 && space(d.byte(j - 1)) { j -= 1 }
+        if j > 0 && (d.byte(j - 1) & 223) == 'Z' {
+            if seen { return true }
+            seen = true
+        }
+        i = move_at + 1
+    }
+    false
+}
+
+test "relative moves from closing edges can be separated by absolute contours" {
+    assert chained_closes("M0 0h3zm2 0v5ZM0 1h8Z m1 2")
+    assert !chained_closes("M0 0h3zm2 0v5ZM0 1h8Z")
+    assert !chained_closes("m0 1v1m0 2v1m0 3v1z")
+}

@@ -1,0 +1,119 @@
+namespace svgopt
+
+@inline(always)
+priv fn pixel_abs(v: i64) -> u64 {
+    (if v < 0 { -v } else { v }).to_u64()
+}
+
+// A tile row is eight pixels. Unaligned loads also cover odd image widths.
+@inline(always)
+priv fn same_eight(a: [u8], b: [u8], p: u64) -> bool {
+    let first = std.bytes.load_u64_le(a, p) ^ std.bytes.load_u64_le(b, p)
+    let second = std.bytes.load_u64_le(a, p + 8) ^ std.bytes.load_u64_le(b, p + 8)
+    let third = std.bytes.load_u64_le(a, p + 16) ^ std.bytes.load_u64_le(b, p + 16)
+    let fourth = std.bytes.load_u64_le(a, p + 24) ^ std.bytes.load_u64_le(b, p + 24)
+    (first | second | third | fourth) == 0
+}
+
+/// Compare equal-size premultiplied RGBA or BGRA buffers. The caller checks
+/// dimensions and blank status. Return 2 for identical, 1 for within limits,
+/// 0 for outside the limits or invalid buffers. See bench/large-render.mjs.
+@export("svgopt_pixels")
+pub fn pixels(a: [u8], b: [u8], width: u64, peak: u64) -> u64 {
+    if a.len() > MAX_PIXEL_BYTES || a.len() != b.len() || a.len() % 4 != 0 || width == 0 || peak > 255 { return 0 }
+    let count = a.len() / 4
+    if count == 0 || count % width != 0 { return 0 }
+    if peak == 0 { return if std.slice.eq(a, b) { 2 } else { 0 } }
+    let height = count / width
+    let stride = width * 4
+    // Integer limits for RMS <= 1.5 and hot fraction <= 0.0025.
+    let max_sum = 2 * count + count / 4
+    let max_hot = count / 400
+    let sum = 0u64
+    let hot = 0u64
+    let y = 0u64
+    while y < height {
+        let rows = if height - y < 8 { height - y } else { 8u64 }
+        // Skip unchanged bands in a single contiguous comparison. A band
+        // spans complete tile rows, including any short final row. Only
+        // changed bands need the per-tile loops and their strided reads.
+        let start = y * stride
+        let stop = start + rows * stride
+        if std.slice.eq(a[start..stop], b[start..stop]) {
+            y += rows
+            continue
+        }
+        let x = 0u64
+        while x < width {
+            let cols = if width - x < 8 { width - x } else { 8u64 }
+            let max_tile = 36 * rows * cols
+            let tile = 0u64
+            let row = 0u64
+            while row < rows {
+                let p = (y + row) * stride + x * 4
+                row += 1
+                if cols == 8 && same_eight(a, b, p) { continue }
+                let end = p + cols * 4
+                while p < end {
+                    let i = p
+                    p += 4
+                    if std.bytes.load_u32_le(a, i) == std.bytes.load_u32_le(b, i) { continue }
+                    let da = a[i + 3].to_i64() - b[i + 3].to_i64()
+                    let error = pixel_abs(da)
+                    for k in 0..3 {
+                        let dc = a[i + k].to_i64() - b[i + k].to_i64()
+                        // Composited on black and white respectively.
+                        let black = pixel_abs(dc)
+                        let white = pixel_abs(dc - da)
+                        if black > error { error = black }
+                        if white > error { error = white }
+                    }
+                    if error > peak { return 0 }
+                    if error > 12 {
+                        hot += 1
+                        if hot > max_hot { return 0 }
+                    }
+                    let squared = error * error
+                    tile += squared
+                    sum += squared
+                    if tile > max_tile || sum > max_sum { return 0 }
+                }
+            }
+            x += cols
+        }
+        y += rows
+    }
+    // Every unequal pixel has nonzero alpha or channel error. The sum
+    // therefore distinguishes exact matches without a second image scan.
+    if sum == 0 { 2 } else { 1 }
+}
+
+test "native pixel comparison checks exact, peak and composited error" {
+    let a: [u8; 4] = [5, 6, 7, 50]
+    let b: [u8; 4] = [6, 6, 7, 50]
+    let c: [u8; 4] = [6, 6, 7, 49]
+    assert pixels(a, a, 1, 0) == 2
+    assert pixels(a, b, 1, 0) == 0
+    assert pixels(a, b, 1, 1) == 1
+    assert pixels(a, c, 1, 255) == 0
+}
+
+test "pixel thresholds include equality and use partial tile areas" {
+    let a: [u8; 1600] = [0u8; 1600]
+    let b: [u8; 1600] = [0u8; 1600]
+    // One hot pixel is permitted in 400 pixels, but not in 399.
+    b[3] = 13
+    assert pixels(a, b, 20, 13) == 1
+    assert pixels(a[..1596], b[..1596], 21, 13) == 0
+    b[3] = 0
+    // Last pixel occupies a 1x1 tile in a 9x9 image.
+    b[323] = 6
+    assert pixels(a[..324], b[..324], 9, 32) == 1
+    b[323] = 7
+    assert pixels(a[..324], b[..324], 9, 32) == 0
+    // One difference of 12 on an 8x8 image gives global RMS exactly 1.5.
+    b[3] = 12
+    assert pixels(a[..256], b[..256], 8, 32) == 1
+    b[7] = 1
+    assert pixels(a[..256], b[..256], 8, 32) == 0
+}

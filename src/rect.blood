@@ -1,0 +1,70 @@
+namespace svgopt
+
+// A square-cornered, untransformed, unstroked rectangle with a plain solid
+// fill has a short equivalent closed path. Never approximate dimensions.
+priv fn rect_number(v: str) -> str {
+    if v.len() == 0 || v.len() > 14 { return "" }
+    let decimal = false
+    for k in 0..v.len() {
+        let c = v.byte(k)
+        if c == '.' && !decimal && k + 1 < v.len() {
+            decimal = true
+        } else if !digit(c) {
+            return ""
+        }
+    }
+    let result = ""
+    put_decimal(mut result, v)
+    result
+}
+
+// Match complete attribute sets, independent of attribute order.
+// Return 0 without writing anything when in doubt.
+pub fn rect_path(s: str, pos: u64, fills: Map<str, str>, mut out: str) -> u64 {
+    let i = pos
+    let n = s.len()
+    let x = ""
+    let y = ""
+    let width = ""
+    let height = ""
+    let fill = ""
+    for _ in 0..5 {
+        let end = name_end(s, i)
+        if end == i || end + 2 >= n || s.byte(end) != '=' { return 0 }
+        let quote = s.byte(end + 1)
+        if quote != 34 && quote != 39 { return 0 }
+        let stop = std.bytes.find_byte(s, end + 2, n, quote)
+        if stop == n { return 0 }
+        let key = s[i..end]
+        let v = s[end + 2..stop]
+        if key == "x" { x = rect_number(v) }
+        else if key == "y" { y = rect_number(v) }
+        else if key == "width" { width = rect_number(v) }
+        else if key == "height" { height = rect_number(v) }
+        else if key == "class" { fill = fills.get(v) ?? "" }
+        else if key == "fill" && fills.len() == 0 && v.starts_with("#") && !v.contains("\"") { fill = v.clone() }
+        else { return 0 }
+        i = skip_space(s, stop + 1)
+    }
+    if !s[i..n].starts_with("/>") || x.is_empty() || y.is_empty() || width.is_empty() || height.is_empty() || fill.is_empty()
+        || width.byte(0) == '0' || height.byte(0) == '0' { return 0 }
+    out.push("<path fill=\"")
+    put_colour(mut out, fill)
+    out.push("\" d=\"")
+    let data = "M"
+    data.push(x)
+    if !y.starts_with(".") || !x.contains(".") { data.push(" ") }
+    data.push(y)
+    data.push("h")
+    data.push(width)
+    data.push("v")
+    data.push(height)
+    // A consistent relative return edge compresses across repeated shapes,
+    // independent of their absolute coordinates.
+    data.push("h-")
+    data.push(width)
+    data.push("z")
+    out.push(choose_coordinates(data))
+    out.push("\"/>")
+    i + 2
+}

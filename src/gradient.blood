@@ -1,0 +1,211 @@
+namespace svgopt
+
+// SVG 2 gradient templates supply *missing attributes* as well as stops.
+// Retain every attribute on the new gradient and require identical sets of
+// explicitly provided attributes. Keep radial and linear templates distinct.
+priv fn gradient_key(k: str, radial: bool) -> u64 {
+    if k == "id" { 1 }
+    else if k == "gradientUnits" { 2 }
+    else if k == "gradientTransform" { 4 }
+    else if k == "spreadMethod" { 8 }
+    else if !radial && k == "x1" { 16 }
+    else if !radial && k == "y1" { 32 }
+    else if !radial && k == "x2" { 64 }
+    else if !radial && k == "y2" { 128 }
+    else if radial && k == "cx" { 256 }
+    else if radial && k == "cy" { 512 }
+    else if radial && k == "r" { 1024 }
+    else if radial && k == "fx" { 2048 }
+    else if radial && k == "fy" { 4096 }
+    else if radial && k == "fr" { 8192 }
+    else { 0 }
+}
+
+priv fn gradient_header(s: str, start: u64, end: u64, radial: bool) -> Option<(str, u64)> {
+    let at = start
+    let id = ""
+    let mask = if radial { 16384u64 } else { 0u64 }
+    while at < end {
+        if s.byte(at) != ' ' { return .None }
+        let e = name_end(s, at + 1)
+        if e + 2 >= end || s.byte(e) != '=' { return .None }
+        let bit = gradient_key(s[at + 1..e], radial)
+        if bit == 0 || (mask & bit) != 0 { return .None }
+        mask += bit
+        let q = s.byte(e + 1)
+        if q != 34 && q != 39 { return .None }
+        let stop = std.bytes.find_byte(s, e + 2, end, q)
+        if stop == end || stop == e + 2 { return .None }
+        let v = s[e + 2..stop]
+        if bit == 1 {
+            for j in 0..v.len() {
+                let c = v.byte(j)
+                if !ascii_letter(c) && !digit(c) && c != '-' && c != '_' && c != '.' { return .None }
+            }
+            id = v.clone()
+        } else if v.contains("var(") || v.contains("inherit") || v.contains("url(")
+            || v.contains("\"") || v.contains("'") {
+            return .None
+        }
+        at = stop + 1
+    }
+    if id.is_empty() { return .None }
+    .Some((id, mask))
+}
+
+// Only called for validated headers with identical attribute sets. The
+// template has no href of its own. An omitted identical geometry attribute
+// will therefore resolve directly to the same literal on that template.
+priv fn gradient_overrides(mut out: str, s: str, start: u64, end: u64, template: str) {
+    let at = start
+    while at < end {
+        let e = name_end(s, at + 1)
+        let stop = std.bytes.find_byte(s, e + 2, end, s.byte(e + 1)) + 1
+        let attr = s[at..stop]
+        if s[at + 1..e] == "id" || !template.contains(attr) { out.push(attr) }
+        at = stop
+    }
+}
+
+// Numeric defaults such as x2=1 are only equivalent to percentages
+// in objectBoundingBox coordinates. Never strip overrides on linked paint.
+priv fn gradient_default(tag: str, key: str, v: str, bbox: bool) -> bool {
+    if key == "gradientUnits" { return v == "objectBoundingBox" }
+    if key == "spreadMethod" { return v == "pad" }
+    if tag == "linearGradient" {
+        if key == "x1" || key == "y1" || key == "y2" { return v == "0%" || bbox && v == "0" }
+        if key == "x2" { return v == "100%" || bbox && v == "1" }
+    } else if tag == "radialGradient" {
+        if key == "cx" || key == "cy" { return v == "50%" || bbox && v == ".5" }
+        if key == "r" { return v == "50%" }
+    }
+    false
+}
+
+// Only literal stop lists qualify. In particular, never delete child IDs,
+// titles, timing, styles or nested elements when introducing a reference.
+priv fn gradient_stops(body: str) -> bool {
+    let n = body.len()
+    let i: u64 = 0
+    while i < n {
+        if !body[i..n].starts_with("<stop ") { return false }
+        i += 5
+        let seen: u64 = 0
+        while i < n && body.byte(i) == ' ' {
+            let e = name_end(body, i + 1)
+            if e + 2 >= n || body.byte(e) != '=' { return false }
+            let k = body[i + 1..e]
+            let bit = if k == "offset" { 1u64 } else if k == "stop-color" { 2u64 }
+                else if k == "stop-opacity" { 4u64 } else { 0u64 }
+            if bit == 0 || (seen & bit) != 0 { return false }
+            seen += bit
+            let q = body.byte(e + 1)
+            if q != 34 && q != 39 { return false }
+            let stop = std.bytes.find_byte(body, e + 2, n, q)
+            if stop == n || stop == e + 2 { return false }
+            let v = body[e + 2..stop]
+            if bit == 2 {
+                if v.byte(0) == '#' {
+                    if v.len() != 4 && v.len() != 7 && v.len() != 5 && v.len() != 9 { return false }
+                    for j in 1..v.len() { if !is_hex(v.byte(j)) { return false } }
+                } else if v != "white" && v != "black" && v != "red" && v != "blue" && v != "transparent" {
+                    return false
+                }
+            } else {
+                for j in 0..v.len() {
+                    let c = v.byte(j)
+                    if !digit(c) && c != '.' && c != '%' && c != '-' { return false }
+                }
+            }
+            i = stop + 1
+        }
+        if i + 1 >= n || body.byte(i) != '/' || body.byte(i + 1) != '>' { return false }
+        i += 2
+    }
+    n > 0
+}
+
+priv fn logo_gradients(s: str) -> str {
+    if s.contains("href=") || s.contains("<?") || s.contains("<!") || s.contains("<switch")
+        || s.contains(" class=") || s.contains("xml:base") { return s.clone() }
+    // Existing reference validation also rejects duplicate IDs, script,
+    // CSS, animation, foreign content and unresolved local fragments.
+    if analyse(s) is .None { return s.clone() }
+    let n = s.len()
+    let known: Map<str, u64> = Map.new()
+    let ids: Vec<str> = []
+    let masks: Vec<u64> = []
+    let scopes: Vec<u64> = []
+    let headers: Vec<str> = []
+    let out = std.text.with_capacity(n)
+    let copied: u64 = 0
+    let scope: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let p = std.bytes.find_byte(s, at, n, '<')
+        if p == n { break }
+        let name = name_end(s, p + 1)
+        let tag = s[p + 1..name]
+        let end = end_tag(s, name)
+        if end == n { return s.clone() }
+        at = end + 1
+        let radial = tag == "radialGradient"
+        if !radial && tag != "linearGradient" {
+            // A container boundary may change inherited paint properties.
+            if s.byte(end - 1) != '/' { scope = p }
+            continue
+        }
+        if s.byte(end - 1) == '/' { continue }
+        let close = if radial { "</radialGradient>" } else { "</linearGradient>" }
+        let stop = s.find_from(close, at) ?? return s.clone()
+        let body = s[at..stop]
+        at = stop + close.len()
+        let (id, mask) = gradient_header(s, name, end, radial) ?? return s.clone()
+        if !gradient_stops(body) { continue }
+        if known.get_view(body) is .Some(idx) {
+            if masks[idx] == mask && scopes[idx] == scope && ids[idx].len() + 11 < at - end {
+                out.push(s[copied..name])
+                gradient_overrides(mut out, s, name, end, headers[idx])
+                out.push(" href=\"#")
+                out.push(ids[idx])
+                out.push("\"/>")
+                copied = at
+            }
+        } else {
+            known.insert(body.clone(), ids.len())
+            ids.push(id)
+            masks.push(mask)
+            scopes.push(scope)
+            headers.push(s[name..end].clone())
+        }
+    }
+    if copied == 0 { return s.clone() }
+    out.push(s[copied..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "gradient template retains overrides and reuses only identical fields" {
+    let src = "<svg><linearGradient id='a' x1='1' gradientUnits='userSpaceOnUse'><stop offset='1'/></linearGradient><linearGradient id='b' x1='2' gradientUnits='userSpaceOnUse'><stop offset='1'/></linearGradient><path fill='url(#b)'/></svg>"
+    assert logo_gradients(src).contains("<linearGradient id='b' x1='2' href=\"#a\"/>")
+    assert !gradient_default("linearGradient", "x2", "1", false)
+    assert !gradient_default("radialGradient", "fx", "50%", true)
+}
+
+test "gradient templates keep both IDs and distinct geometry" {
+    let s = "<svg><linearGradient id='a' x1='2'><stop stop-color='#abc'/></linearGradient><path fill='url(#a)'/><linearGradient id='b' x1='7'><stop stop-color='#abc'/></linearGradient><path fill='url(#b)'/></svg>"
+    assert logo_gradients(s) == "<svg><linearGradient id='a' x1='2'><stop stop-color='#abc'/></linearGradient><path fill='url(#a)'/><linearGradient id='b' x1='7' href=\"#a\"/><path fill='url(#b)'/></svg>"
+    let r = "<svg><radialGradient id='a'><stop offset='0'/></radialGradient><radialGradient id='b'><stop offset='0'/></radialGradient><path fill='url(#b)'/></svg>"
+    assert logo_gradients(r).contains("<radialGradient id='b' href=\"#a\"/>")
+}
+
+test "gradient templates reject conflicting inheritance, scopes and IDs" {
+    let a = "<svg><linearGradient id='a' x1='2'><stop offset='1'/></linearGradient><linearGradient id='b'><stop offset='1'/></linearGradient><path fill='url(#b)'/></svg>"
+    let b = "<svg><linearGradient id='a'><stop offset='1'/></linearGradient><g><linearGradient id='b'><stop offset='1'/></linearGradient></g><path fill='url(#b)'/></svg>"
+    let c = "<svg><linearGradient id='a'><stop offset='1'/></linearGradient><linearGradient id='a'><stop offset='1'/></linearGradient><path fill='url(#a)'/></svg>"
+    assert logo_gradients(a) == a
+    assert logo_gradients(b) == b
+    assert logo_gradients(c) == c
+    assert !gradient_stops("<stop id='a' offset='1'/>")
+    assert !gradient_stops("<stop stop-color='currentColor'/>")
+    assert !gradient_stops("<stop offset='1'/><title>Caption</title>")
+}

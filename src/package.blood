@@ -1,0 +1,6 @@
+Package {
+    name: "svgopt"
+    version: "0.6.0"
+    entry: "svgopt.main"
+    ffi: Ffi { symbols: ["svgopt_minify", "svgopt_minify_mode", "svgopt_pixels", "svgopt_same_grid", "svgopt_compact", "svgopt_join", "svgopt_logo", "svgopt_precise", "svgopt_outline", "svgopt_lean", "svgopt_finish_lean", "svgopt_candidates"] }
+}

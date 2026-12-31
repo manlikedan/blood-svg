@@ -1,0 +1,96 @@
+namespace svgopt
+
+// Move a single class to a parent only if every property is an inherited
+// constant. In particular, opacity on a group composites overlapping siblings
+// together and cannot replace opacity on the individual paths.
+priv fn inherited_paint(body: str) -> bool {
+    let n = body.len()
+    let i: u64 = 0
+    while i < n {
+        let stop = std.bytes.find_byte(body, i, n, ';')
+        let sep = std.bytes.find_byte(body, i, stop, ':')
+        if sep == stop || sep + 1 == stop { return false }
+        let key = body[i..sep]
+        let value = body[sep + 1..stop]
+        if key == "opacity" || value == "currentColor" || !paint_literal(key, value) { return false }
+        i = stop + 1
+    }
+    n > 0
+}
+
+// Each leaf must have exactly class and d, in that order. Keep the paths
+// separate so winding, paint order and antialiasing are unchanged.
+priv fn plain_leaf_end(s: str, after: u64) -> u64 {
+    let n = s.len()
+    if !s[after..n].starts_with(" d=\"") { return n }
+    let q = std.bytes.find_byte(s, after + 4, n, '"')
+    if q + 3 > n || s[q + 1..q + 3] != "/>" { return n }
+    q + 3
+}
+
+priv fn group_class_paths(s: str) -> str {
+    let n = s.len()
+    if n > 262144 || !s.starts_with("<svg ") || !s.ends_with("</svg>")
+        || !s.contains("<path class=\"") || s.contains("<switch") || s.contains("<text")
+        || s.contains("<clipPath") || s.contains("<mask") || s.contains("<filter") || s.contains("<marker")
+        || s.contains("<!") || s.contains("<?") || s.contains("&") || s.contains("\\")
+        || s.contains(" style=") || s.contains("xml:base") || s[tag_end(s, 4)..n].contains("xmlns=")
+        || s[1..n].contains("<svg") { return s.clone() }
+    let info = parse_document(s) ?? { return s.clone() }
+    let css = s[info.content_start..info.content_end]
+    let rules = parse_rules(css) ?? { return s.clone() }
+    let safe: Set<str> = Set.new()
+    for rule in rules {
+        if inherited_paint(css[rule.body_start..rule.body_end]) { safe.insert(rule.name.clone()) }
+    }
+    let out = std.text.with_capacity(n)
+    let last: u64 = 0
+    for span in info.classes {
+        if span.start < last + 13 || s[span.start - 13..span.start] != "<path class=\"" { continue }
+        let start = span.start - 13
+        let head = s[start..span.end + 1]
+        if !safe.contains(s[span.start..span.end]) { continue }
+        let first = plain_leaf_end(s, span.end + 1)
+        if first == n || !s[first..n].starts_with(head) { continue }
+        let end = first
+        while s[end..n].starts_with(head) {
+            let next = plain_leaf_end(s, end + head.len())
+            if next == n { break }
+            end = next
+        }
+        if end == first { continue }
+        out.push(s[last..start])
+        out.push("<g")
+        out.push(s[start + 5..span.end + 1])
+        out.push(">")
+        let p = start
+        while p < end {
+            let after = p + head.len()
+            p = plain_leaf_end(s, after)
+            out.push("<path")
+            out.push(s[after..p])
+        }
+        out.push("</g>")
+        last = end
+    }
+    if last == 0 { return s.clone() }
+    out.push(s[last..n])
+    out
+}
+
+test "only adjacent bare paths with inherited paint can share a class" {
+    let pair = "<path class=\"a\" d=\"M1 2h5z\"/><path class=\"a\" d=\"M8 4h5z\"/>"
+    let src = "<svg viewBox=\"0 0 16 16\"><style>.a{fill:#333;stroke-linecap:round}</style>PAIR</svg>".replace("PAIR", pair)
+    let out = group_class_paths(src)
+    assert out.len() < src.len()
+    assert out.contains("<g class=\"a\"><path d=\"M1 2h5z\"/><path d=\"M8 4h5z\"/></g>")
+    for attr in ["opacity:.5", "transform:scale(2)", "fill:url(#x)", "fill:var(--x)", "fill:currentColor"] {
+        let unsafe = src.replace("fill:#333", attr)
+        assert group_class_paths(unsafe) == unsafe
+    }
+    for other in [src.replace(".a{", "path.a{"), src.replace(" d=", " id=\"x\" d="),
+        src.replace("/><path", "/><circle/><path"), src.replace("</svg>", "<script/></svg>"),
+        src.replace("</svg>", "<style>.a{fill:red}</style></svg>")] {
+        assert group_class_paths(other) == other
+    }
+}

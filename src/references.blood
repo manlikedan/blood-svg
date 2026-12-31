@@ -1,0 +1,410 @@
+namespace svgopt
+
+// Shorten internal fragment IDs in static, stand-alone SVGs. The caller may
+// remove unreferenced IDs first; this pass also leaves unused IDs alone.
+// Anything outside the deliberately small, understood reference grammar is
+// returned byte-for-byte unchanged.
+fn ref_space(c: u8) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+priv fn short_id(index: u64) -> str {
+    let value = index
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let out = ""
+    while value >= 52 {
+        out.push_byte(alphabet.byte(value % 52) & 127)
+        value = value / 52 - 1
+    }
+    out.push_byte(alphabet.byte(value) & 127)
+    out
+}
+
+fn idref_attr(key: str) -> bool {
+    key == "aria-activedescendant" || key == "aria-controls" || key == "aria-describedby"
+        || key == "aria-details" || key == "aria-errormessage" || key == "aria-flowto"
+        || key == "aria-labelledby" || key == "aria-owns"
+}
+
+fn list_idref_attr(key: str) -> bool {
+    key == "aria-controls" || key == "aria-describedby" || key == "aria-details"
+        || key == "aria-errormessage" || key == "aria-flowto" || key == "aria-labelledby"
+        || key == "aria-owns"
+}
+
+fn collect_idrefs(value: str, mut refs: Vec<str>, list: bool) -> bool {
+    let i: u64 = 0
+    let found = false
+    while i < value.len() {
+        if ref_space(value.byte(i)) {
+            if !list { return false }
+            i += 1
+            continue
+        }
+        let start = i
+        while i < value.len() && !ref_space(value.byte(i)) { i += 1 }
+        refs.push(value[start..i].clone())
+        found = true
+        if !list && i != value.len() { return false }
+    }
+    found
+}
+
+fn collect_urls(value: str, mut refs: Vec<str>) -> bool {
+    let at: u64 = 0
+    let found = false
+    while at < value.len() {
+        let p = value.find_from("url(", at) ?? value.len()
+        if p == value.len() { break }
+        if !value[p..value.len()].starts_with("url(#") { return false }
+        let end = value.find_from(")", p + 5) ?? value.len()
+        if end == value.len() || end == p + 5 { return false }
+        let id = value[p + 5..end]
+        if id.contains(" ") || id.contains("\t") || id.contains("\n") || id.contains("\r") || id.contains("&") { return false }
+        refs.push(id.clone())
+        found = true
+        at = end + 1
+    }
+    found || !value.contains("url(")
+}
+
+fn rewrite_idrefs(value: str, mapping: Map<str, str>, list: bool) -> str fails { std.Malformed } {
+    let out = std.text.with_capacity(value.len())
+    let i: u64 = 0
+    while i < value.len() {
+        if ref_space(value.byte(i)) {
+            if !list { fail std.Malformed { at: i } }
+            out.push(value[i..i + 1])
+            i += 1
+            continue
+        }
+        let start = i
+        while i < value.len() && !ref_space(value.byte(i)) { i += 1 }
+        let id = value[start..i]
+        if mapping.get_view(id) is .Some(short) {
+            out.push(short)
+        } else {
+            fail std.Malformed { at: start }
+        }
+        if !list && i != value.len() { fail std.Malformed { at: i } }
+    }
+    out
+}
+
+fn rewrite_urls(value: str, mapping: Map<str, str>) -> str fails { std.Malformed } {
+    let out = std.text.with_capacity(value.len())
+    let from: u64 = 0
+    while from < value.len() {
+        let p = value.find_from("url(", from) ?? value.len()
+        if p == value.len() { break }
+        if !value[p..value.len()].starts_with("url(#") { fail std.Malformed { at: p } }
+        let end = value.find_from(")", p + 5) ?? value.len()
+        if end == value.len() || end == p + 5 { fail std.Malformed { at: p } }
+        let id = value[p + 5..end]
+        if id.contains(" ") || id.contains("\t") || id.contains("\n") || id.contains("\r") || id.contains("&") {
+            fail std.Malformed { at: p }
+        }
+        let short = mapping.get_view(id) ?? ""
+        if short.is_empty() { fail std.Malformed { at: p } }
+        out.push(value[from..p])
+        out.push("url(#")
+        out.push(short)
+        out.push(")")
+        from = end + 1
+    }
+    if from == 0 { value.clone() } else {
+        out.push(value[from..value.len()])
+        out
+    }
+}
+
+fn end_tag(s: str, start: u64) -> u64 {
+    let i = start
+    let quote: u8 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 34 || c == 39 {
+            quote = c
+        } else if c == '>' {
+            return i
+        }
+        i += 1
+    }
+    s.len()
+}
+
+// Read the IDs and references before changing bytes. This catches duplicate
+// IDs, missing targets, external links and xlink/href collisions up front.
+fn analyse(s: str) -> Option<(Vec<str>, Vec<str>)> {
+    if s.contains("<!--") || s.contains("<!DOCTYPE") || s.contains("<![CDATA[")
+        || s.contains("&") || mixed_url(s) || s.contains("url ") || s.contains("\\")
+        || s.contains("<style") || s.contains("<STYLE") || s.contains("<script")
+        || s.contains("<SCRIPT") || s.contains("<foreignObject") || s.contains("<FOREIGNOBJECT")
+        || s.contains("<animate") || s.contains("<set") || s.contains("<discard") { return .None }
+    let ids: Vec<str> = []
+    let refs: Vec<str> = []
+    let seen: Map<str, u8> = Map.new()
+    let pos: u64 = 0
+    while pos < s.len() {
+        let p = s.find_from("<", pos) ?? s.len()
+        if p == s.len() { break }
+        if p + 1 >= s.len() { return .None }
+        if s.byte(p + 1) == '?' {
+            if p != 0 || !s[p..s.len()].starts_with("<?xml ") { return .None }
+            let stop = s.find_from("?>", p + 5) ?? s.len()
+            if stop == s.len() { return .None }
+            pos = stop + 2
+            continue
+        }
+        if s.byte(p + 1) == '!' { return .None }
+        let close = s.byte(p + 1) == '/'
+        let name_start = if close { p + 2 } else { p + 1 }
+        let name_stop = name_end(s, name_start)
+        if name_stop == name_start || name_stop >= s.len() { return .None }
+        let tag = s[name_start..name_stop]
+        if tag.contains(":") { return .None }
+        let finish = end_tag(s, name_stop)
+        if finish == s.len() { return .None }
+        if close {
+            pos = finish + 1
+            continue
+        }
+        if tag == "style" || tag == "script" || tag == "foreignObject" || tag == "set" || tag == "discard"
+            || tag.starts_with("animate") { return .None }
+        let at = skip_space(s, name_stop)
+        let has_href = false
+        let has_xlink = false
+        while at < finish && s.byte(at) != '/' && s.byte(at) != '>' {
+            let key_start = at
+            let key_stop = name_end(s, at)
+            if key_stop == key_start { return .None }
+            let key = s[key_start..key_stop]
+            if key.contains(":") && key != "xlink:href" && !key.starts_with("xmlns:") { return .None }
+            if key.starts_with("on") || key == "style" || key == "begin" || key == "end" || key == "for" || key == "headers" { return .None }
+            if key == "href" { has_href = true }
+            if key == "xlink:href" { has_xlink = true }
+            let equal = skip_space(s, key_stop)
+            if equal >= finish || s.byte(equal) != '=' { return .None }
+            let quote_at = skip_space(s, equal + 1)
+            if quote_at >= finish || (s.byte(quote_at) != 34 && s.byte(quote_at) != 39) { return .None }
+            let quote = s.byte(quote_at)
+            let value_end = std.bytes.find_byte(s, quote_at + 1, finish, quote)
+            if value_end == finish { return .None }
+            let value = s[quote_at + 1..value_end].clone()
+            if key == "id" {
+                if value.is_empty() || value.contains("&") || value.contains(" ") || value.contains("\t") || value.contains("\n") || value.contains("\r") || seen.contains(value) { return .None }
+                seen.insert(value.clone(), 1)
+                ids.push(value.clone())
+            } else if key == "href" || key == "xlink:href" {
+                if !value.starts_with("#") || value.len() < 2 || value[1..value.len()].contains("#") { return .None }
+                refs.push(value[1..value.len()].clone())
+            } else if idref_attr(key) {
+                if !collect_idrefs(value, mut refs, list_idref_attr(key)) { return .None }
+            } else if value.contains("url(") {
+                if !collect_urls(value, mut refs) { return .None }
+            }
+            at = skip_space(s, value_end + 1)
+        }
+        if has_href && has_xlink { return .None }
+        pos = finish + 1
+    }
+    if ids.len() == 0 || refs.len() == 0 { return .None }
+    for id in refs {
+        if !seen.contains(id) { return .None }
+    }
+    .Some((ids, refs))
+}
+
+fn make_mapping(ids: Vec<str>, refs: Vec<str>, logo: bool) -> Map<str, str> {
+    let used: Map<str, u8> = Map.new()
+    for id in ids { used.insert(id.clone(), 1) }
+    let referenced: Map<str, u8> = Map.new()
+    for id in refs { referenced.insert(id.clone(), 1) }
+    let mapping: Map<str, str> = Map.new()
+    let serial: u64 = 0
+    for id in ids {
+        // Empty means an unused ID, never a valid replacement fragment.
+        // Only the standalone proposal can remove these, and only on shapes.
+        if logo && !referenced.contains(id) {
+            mapping.insert(id.clone(), "")
+            continue
+        }
+        if id.len() == 1 || !logo && id.len() <= 4 || !referenced.contains(id) {
+            mapping.insert(id.clone(), id.clone())
+            continue
+        }
+        let candidate = short_id(serial)
+        serial += 1
+        while used.contains(candidate) {
+            candidate = short_id(serial)
+            serial += 1
+        }
+        if logo && candidate.len() >= id.len() {
+            mapping.insert(id.clone(), id.clone())
+            continue
+        }
+        used.insert(candidate.clone(), 1)
+        mapping.insert(id.clone(), candidate)
+    }
+    mapping
+}
+
+priv fn logo_shape(tag: str) -> bool {
+    tag == "g" || tag == "path" || tag == "circle" || tag == "ellipse"
+        || tag == "rect" || tag == "line" || tag == "polygon" || tag == "polyline"
+}
+
+fn rewrite(s: str, mapping: Map<str, str>, logo: bool) -> str fails { std.Malformed } {
+    let out = std.text.with_capacity(s.len())
+    let copied: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let p = s.find_from("<", pos) ?? s.len()
+        if p == s.len() { break }
+        if p + 1 >= s.len() { fail std.Malformed { at: p } }
+        if s.byte(p + 1) == '?' {
+            let finish = s.find_from("?>", p + 2) ?? s.len()
+            if finish == s.len() { fail std.Malformed { at: p } }
+            pos = finish + 2
+            continue
+        }
+        if s.byte(p + 1) == '/' {
+            let finish = end_tag(s, p + 2)
+            if finish == s.len() { fail std.Malformed { at: p } }
+            pos = finish + 1
+            continue
+        }
+        let name_stop = name_end(s, p + 1)
+        let tag = s[p + 1..name_stop]
+        if logo && !logo_shape(tag) && tag != "svg" && tag != "title" && tag != "desc"
+            && tag != "use" && tag != "defs" && tag != "stop" && tag != "linearGradient"
+            && tag != "radialGradient" && tag != "clipPath" && tag != "mask" {
+            fail std.Malformed { at: p }
+        }
+        let finish = end_tag(s, name_stop)
+        if finish == s.len() { fail std.Malformed { at: p } }
+        let at = skip_space(s, name_stop)
+        while at < finish && s.byte(at) != '/' && s.byte(at) != '>' {
+            let key_start = at
+            let key_stop = name_end(s, at)
+            let key = s[key_start..key_stop]
+            let equal = skip_space(s, key_stop)
+            let quote_at = skip_space(s, equal + 1)
+            let quote = s.byte(quote_at)
+            let value_end = std.bytes.find_byte(s, quote_at + 1, finish, quote)
+            if value_end == finish { fail std.Malformed { at: quote_at } }
+            let value = s[quote_at + 1..value_end].clone()
+            let replacement = ""
+            if key == "id" || key == "href" || key == "xlink:href" {
+                let id = if key == "id" { value } else { value[1..value.len()] }
+                if logo && !mapping.contains(id) { fail std.Malformed { at: key_start } }
+                let short = mapping.get_view(id) ?? ""
+                if logo && key == "id" && short.is_empty() {
+                    if logo_shape(tag) && key_start > copied && s.byte(key_start - 1) == ' ' {
+                        out.push(s[copied..key_start - 1])
+                        copied = value_end + 1
+                    }
+                    at = skip_space(s, value_end + 1)
+                    continue
+                }
+                if short.is_empty() { fail std.Malformed { at: key_start } }
+                if key == "id" {
+                    replacement = ""
+                    replacement.push(short)
+                } else {
+                    replacement = "#"
+                    replacement.push(short)
+                }
+            } else if idref_attr(key) {
+                replacement = rewrite_idrefs(value, mapping, list_idref_attr(key))?
+            } else {
+                replacement = rewrite_urls(value, mapping)?
+            }
+            let renamed = key == "xlink:href" && (tag == "use"
+                || logo && (tag == "linearGradient" || tag == "radialGradient"))
+            if replacement != value || renamed {
+                out.push(s[copied..key_start])
+                out.push(if renamed { "href" } else { key })
+                out.push(s[key_stop..quote_at + 1])
+                out.push(replacement)
+                out.push(if quote == 34 { "\"" } else { "'" })
+                copied = value_end + 1
+            }
+            at = skip_space(s, value_end + 1)
+        }
+        pos = finish + 1
+    }
+    out.push(s[copied..s.len()])
+    out
+}
+
+pub fn shorten_refs(s: str) -> str {
+    let (ids, refs) = analyse(s) ?? return s.clone()
+    let mapping = make_mapping(ids, refs, false)
+    let result = rewrite(s, mapping, false) catch { std.Malformed { .. } => { s.clone() } }
+    if result.contains("xmlns:xlink=") && !result.contains("xlink:") {
+        return result.replace(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"", "")
+    }
+    result
+}
+
+// Auto's isolated, static image proposal only. Keep the ordinary IDREF
+// handling for accessible documents. Only remove the xlink declaration
+// from the opening tag, never from title or description text.
+priv fn logo_refs(s: str) -> str {
+    if !s.starts_with("<svg") || s[1..s.len()].contains("<svg") || s.contains("aria-")
+        || s.contains(" role=") || s.contains(" tabindex=") || s.contains(" focusable=")
+        || s.contains("<metadata") || s.contains(" data-") || s.contains(" class=")
+        || s.contains("xml:") || s.contains("xmlns:xlink=") && !s.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\"") {
+        return shorten_refs(s)
+    }
+    let (ids, refs) = analyse(s) ?? return s.clone()
+    let mapping = make_mapping(ids, refs, true)
+    let result = rewrite(s, mapping, true) catch { std.Malformed { .. } => { shorten_refs(s) } }
+    if result.contains("xmlns:xlink=") && !result.contains("xlink:") {
+        let end = end_tag(result, 4)
+        let root = result[0..end].clone().replace(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"", "")
+        root.push(result[end..result.len()])
+        return root
+    }
+    result
+}
+
+test "standalone logo shortens local gradient links and removes only unused shape IDs" {
+    let src = "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\"><title id='a'>Name</title><desc id='info'>Info</desc><linearGradient id='bg'/><linearGradient id='fg' xlink:href='#bg'/><path id='spare' fill='url(#fg)'/></svg>"
+    let expected = "<svg><title id='a'>Name</title><desc id='info'>Info</desc><linearGradient id='b'/><linearGradient id='c' href='#b'/><path fill='url(#c)'/></svg>"
+    assert logo_refs(src) == expected
+    assert logo_refs(expected) == expected
+    assert shorten_refs(src) == src
+}
+
+test "standalone logo leaves accessible links and ambiguous IDs intact" {
+    let named = "<svg role='img' aria-labelledby='txt'><title id='txt'>Star</title><path id='keep'/><use href='#keep'/></svg>"
+    let duplicate = "<svg><g id='xy'/><path id='xy'/><use href='#xy'/></svg>"
+    let dynamic = "<svg><style>#xy{fill:red}</style><path id='xy'/><use href='#xy'/></svg>"
+    assert logo_refs(named) == named
+    assert logo_refs(duplicate) == duplicate
+    assert logo_refs(dynamic) == dynamic
+}
+
+test "shortens internal SVG references and is idempotent" {
+    let sample = "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"very-long-gradient-id\"><stop stop-color=\"#fff\"/></linearGradient><path id=\"tiny\" fill=\"url(#very-long-gradient-id)\" d=\"M0 0h4v4z\"/></defs><use xlink:href=\"#tiny\" aria-labelledby=\"very-long-gradient-id tiny\"/></svg>"
+    let got = shorten_refs(sample)
+    assert got.contains("id=\"a\"")
+    assert got.contains("id=\"tiny\"")
+    assert got.contains("fill=\"url(#a)\"")
+    assert got.contains("href=\"#tiny\"")
+    assert got.contains("aria-labelledby=\"a tiny\"")
+    assert shorten_refs(got) == got
+}
+
+test "falls back for ambiguous or dynamic markup" {
+    let duplicate = "<svg><g id=\"long-name\"/><g id=\"long-name\"/><use href=\"#long-name\"/></svg>"
+    let external = "<svg><g id=\"long-name\"/><use href=\"other.svg#long-name\"/></svg>"
+    let style = "<svg><style>#long-name { fill: red }</style><g id=\"long-name\"/></svg>"
+    assert shorten_refs(duplicate) == duplicate
+    assert shorten_refs(external) == external
+    assert shorten_refs(style) == style
+}

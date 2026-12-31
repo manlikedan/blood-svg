@@ -1,0 +1,193 @@
+namespace svgopt
+
+// A candidate generator for Auto only. Joining paths can change winding
+// and edge coverage even for opaque siblings. Always screen the resulting
+// drawing against the original and retain the unjoined candidate as well.
+@derive(Copy)
+struct JoinSpan {
+    start: u64 = 0,
+    stop: u64 = 0,
+    data: u64 = 0,
+    end: u64 = 0,
+    mask: u64 = 0
+}
+
+priv fn join_bit(k: str) -> u64 {
+    if k == "fill" { 1 }
+    else if k == "stroke" { 2 }
+    else if k == "stroke-width" { 4 }
+    else if k == "stroke-linecap" { 8 }
+    else if k == "stroke-linejoin" { 16 }
+    else if k == "stroke-miterlimit" { 32 }
+    else if k == "fill-rule" { 64 }
+    else if k == "color" { 128 }
+    else { 0 }
+}
+
+// Input is the XML pass's compact grammar. Accept only inherited paint
+// attributes and one quoted d on a self-closing path. Record byte offsets
+// rather than copying potentially long strings for each comparison.
+priv fn join_span(s: str, start: u64, path: bool) -> JoinSpan {
+    let n = s.len()
+    let i = start + if path { 5u64 } else { 2u64 }
+    let span = JoinSpan { start }
+    while i < n && s.byte(i) == ' ' {
+        i += 1
+        let e = name_end(s, i)
+        if e == i || e + 2 >= n || s.byte(e) != '=' { return JoinSpan {} }
+        let q = s.byte(e + 1)
+        if q != 34 && q != 39 { return JoinSpan {} }
+        let stop = std.bytes.find_byte(s, e + 2, n, q)
+        if stop == n || stop == e + 2 { return JoinSpan {} }
+        let k = s[i..e]
+        if k == "d" {
+            if !path || span.data != 0 { return JoinSpan {} }
+            span.data = e + 2
+            span.end = stop
+            let m = s.byte(span.data)
+            if m != 'M' && m != 'm' { return JoinSpan {} }
+        } else {
+            let bit = join_bit(k)
+            if bit == 0 || (span.mask & bit) != 0 { return JoinSpan {} }
+            let value = s[e + 2..stop]
+            if value.contains("(") || value.contains("%") || value.contains("inherit")
+                || value.contains("context-") || value.contains("unset") { return JoinSpan {} }
+            span.mask += bit
+        }
+        i = stop + 1
+    }
+    if path {
+        if span.data == 0 || i + 1 >= n || s.byte(i) != '/' { return JoinSpan {} }
+        i += 1
+    }
+    if i >= n || s.byte(i) != '>' { return JoinSpan {} }
+    span.stop = i + 1
+    span
+}
+
+// An initial relative moveto starts from (0,0). Once appended to another
+// path it must become M. Implicit line pairs still have to stay relative.
+// Return the insertion point for an explicit l, or the end if unnecessary.
+priv fn join_move(s: str, p: JoinSpan) -> u64 {
+    if s.byte(p.data) == 'M' { return p.end }
+    let i = p.data + 1
+    for _ in 0..2 {
+        i = skip_space(s, i)
+        if i >= p.end { return 0 }
+        if s.byte(i) == '-' { i += 1 }
+        let start = i
+        while i < p.end && digit(s.byte(i)) { i += 1 }
+        if i < p.end && s.byte(i) == '.' {
+            i += 1
+            let fraction = i
+            while i < p.end && digit(s.byte(i)) { i += 1 }
+            if i == fraction { return 0 }
+        }
+        if i == start { return 0 }
+    }
+    if i == p.end || path_is_command(s.byte(i)) { return p.end }
+    let next = skip_space(s, i)
+    if next >= p.end { return 0 }
+    let c = s.byte(next)
+    if digit(c) || c == '-' || c == '.' { return i }
+    0
+}
+
+priv fn join_compact(s: str) -> str {
+    let n = s.len()
+    if !s.starts_with("<svg ") || !s.contains("<path ") || s.contains("<!") || s.contains("<?")
+        || s.contains("&") || s.contains("\\") || s.contains("href") || s.contains(" id=")
+        || s.contains("style") || s.contains(" class=") || s.contains("url(") || mixed_url(s)
+        || s.contains("marker") || s.contains("filter") || s.contains("clip-path")
+        || s.contains("mask") || s.contains("opacity") || s.contains("transform")
+        || s.contains("stroke-dash") || s.contains("pathLength") || s.contains(" on") {
+        return s.clone()
+    }
+    let out = std.text.with_capacity(n)
+    let copied: u64 = 0
+    let at: u64 = 0
+    let group = JoinSpan {}
+    while at < n {
+        let p = std.bytes.find_byte(s, at, n, '<')
+        if p == n { break }
+        if p + 1 >= n { return s.clone() }
+        let closing = s.byte(p + 1) == '/'
+        let begin = if closing { p + 2 } else { p + 1 }
+        let stop = name_end(s, begin)
+        if stop == begin || stop >= n { return s.clone() }
+        let tag = s[begin..stop]
+        if tag != "svg" && tag != "g" && tag != "path" && tag != "circle" && tag != "ellipse"
+            && tag != "rect" && tag != "polygon" && tag != "polyline" && tag != "line"
+            && tag != "title" && tag != "desc" { return s.clone() }
+        at = stop
+        if closing { continue }
+        if tag == "svg" && p != 0 { return s.clone() }
+        if tag == "g" {
+            group = join_span(s, p, false)
+            if group.stop == 0 { return s.clone() }
+            at = group.stop
+            continue
+        }
+        if tag != "path" { continue }
+        let first = join_span(s, p, true)
+        if first.stop == 0 { continue }
+        at = first.stop
+        let extra = ""
+        while at < n && s[at..n].starts_with("<path ") {
+            let other = join_span(s, at, true)
+            if other.stop == 0 || first.mask != other.mask
+                || s[p..first.data] != s[at..other.data]
+                || s[first.end..first.stop] != s[other.end..other.stop] { break }
+            let next = join_move(s, other)
+            if next == 0 { break }
+            extra.push("M")
+            extra.push(s[other.data + 1..next])
+            if next < other.end {
+                extra.push("l")
+                let line = skip_space(s, next)
+                extra.push(s[line..other.end])
+            }
+            at = other.stop
+        }
+        let fold = group.stop == p && (group.mask & first.mask) == 0 && s[at..n].starts_with("</g>")
+        if !fold && extra.is_empty() { continue }
+        if fold {
+            out.push(s[copied..group.start])
+            out.push("<path")
+            out.push(s[group.start + 2..group.stop - 1])
+            out.push(s[p + 5..first.end])
+            at += 4
+        } else {
+            out.push(s[copied..first.end])
+        }
+        out.push(extra)
+        out.push(s[first.end..first.stop])
+        copied = at
+    }
+    if copied == 0 { return s.clone() }
+    out.push(s[copied..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+@export("svgopt_join")
+pub fn join_auto(src: [u8], mut dst: [u8]) -> u64 {
+    if !allowed_input(src) { return 0 }
+    let source = std.text.from_utf8_slice(src) catch { std.Malformed { .. } => { return 0 } }
+    let result = join_compact(source)
+    if result.len() > dst.len() { return 0 }
+    std.slice.copy_from(mut dst, result)
+}
+
+test "join siblings, reset relative moveto and keep implicit relative lines" {
+    let s = r#"<svg viewBox="0 0 32 32"><g stroke="red" fill="none"><path d="M2 2h2"/><path d="m8 9 1 2h3"/><path d="M10 12v4"/></g></svg>"#
+    assert join_compact(s) == r#"<svg viewBox="0 0 32 32"><path stroke="red" fill="none" d="M2 2h2M8 9l1 2h3M10 12v4"/></svg>"#
+}
+
+test "join respects references, styles, boundaries and overrides" {
+    let a = r#"<svg viewBox="0 0 32 32"><path id="a" d="M1 2v3"/><path d="M4 5v6"/><use href='#a'/></svg>"#
+    let b = r#"<svg viewBox="0 0 32 32"><path fill="red" d="M1 2v3"/><path fill="blue" d="M4 5v6"/></svg>"#
+    let c = r#"<svg viewBox="0 0 32 32"><g fill="red"><path fill="blue" d="M1 2v3"/></g></svg>"#
+    assert join_compact(a) == a
+    assert join_compact(b) == b
+    assert join_compact(c) == c
+}

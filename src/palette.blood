@@ -1,0 +1,133 @@
+namespace svgopt
+
+// Use a common fill on the root of a static standalone image. Only direct
+// children inherit this change. Pay to restore the original default black on
+// every previously unpainted branch, including any group with nested shapes.
+// An anonymous group carrying *only* the selected fill can be unwrapped.
+struct PaletteBranch {
+    start: u64,
+    stop: u64,
+    colour: str,
+}
+
+priv fn outline_palette(s: str) -> str {
+    let n = s.len()
+    if n < 80 || n > 262144 || !s.starts_with("<svg ") || !s.ends_with("</svg>") || !s.contains(" fill=")
+        || s.contains(" style") || s.contains(" class=") || s.contains(" id=")
+        || s.contains("href") || s.contains(" on") || s.contains("url(") || s.contains("inherit")
+        || s.contains("var(") || s.contains("filter") || s.contains("marker") || s.contains("mask")
+        || s.contains("clip-path") || s.contains("transform-origin") || s.contains("mix-blend-mode")
+        || s.contains("<?") || s.contains("<!") || s.contains("&") || s.contains("\\") { return s.clone() }
+    let root = tag_end(s, 4)
+    if root >= n - 6 || s[4..root].contains(" fill") { return s.clone() }
+    let branches: Vec<PaletteBranch> = []
+    let scores: Map<str, u64> = Map.new()
+    let best = ""
+    let gain: u64 = 0
+    let cost: u64 = 0
+    let depth: u64 = 0
+    let at = root + 1
+    let unwrap = false
+    while at < n - 6 {
+        if s.byte(at) != '<' || branches.len() >= 4096 { return s.clone() }
+        if s[at..n].starts_with("</g>") {
+            if depth == 0 { return s.clone() }
+            depth -= 1
+            if depth == 0 && unwrap {
+                let a = branches[branches.len() - 1].colour.clone()
+                branches.push(PaletteBranch { start: at, stop: at + 4, colour: a })
+            }
+            at += 4
+            continue
+        }
+        let e = name_end(s, at + 1)
+        let name = s[at + 1..e]
+        let group = name == "g"
+        if !group && name != "path" && name != "circle" && name != "rect" && name != "ellipse"
+            && name != "line" && name != "polygon" && name != "polyline" {
+            if depth == 0 && (name == "title" || name == "desc") && e < n && s.byte(e) == '>' {
+                let close = std.bytes.find_byte(s, e + 1, n, '<')
+                let tail = if name == "title" { "</title>" } else { "</desc>" }
+                if close < n && s[close..n].starts_with(tail) {
+                    at = close + tail.len()
+                    continue
+                }
+            }
+            return s.clone()
+        }
+        let end = tag_end(s, e)
+        if end >= n - 6 || group == (s.byte(end - 1) == '/') { return s.clone() }
+        if depth == 0 {
+            let i = e
+            let start = e
+            let stop = e
+            let colour = ""
+            let bound = if group { end } else { end - 1 }
+            while i < bound {
+                if s.byte(i) != ' ' { return s.clone() }
+                let k = name_end(s, i + 1)
+                if k + 2 >= bound || s.byte(k) != '=' { return s.clone() }
+                let q = s.byte(k + 1)
+                if q != 34 && q != 39 { return s.clone() }
+                let last = std.bytes.find_byte(s, k + 2, bound, q)
+                if last == bound { return s.clone() }
+                if s[i + 1..k] == "fill" {
+                    let v = s[k + 2..last]
+                    if !colour.is_empty() || !outline_hex(v) && v != "none" { return s.clone() }
+                    colour = v.clone()
+                    start = i
+                    stop = last + 1
+                }
+                i = last + 1
+            }
+            unwrap = group && start == e && stop == end && !colour.is_empty()
+            if colour.is_empty() {
+                cost += 12
+            } else {
+                let prior = scores.get_view(colour) ?? 0
+                let score = prior + (stop - start) + if unwrap { 7u64 } else { 0u64 }
+                scores.insert(colour.clone(), score)
+                let saved = score - (stop - start)
+                if saved > gain {
+                    gain = saved
+                    best = colour.clone()
+                }
+            }
+            if unwrap { start = at; stop = end + 1 }
+            branches.push(PaletteBranch { start, stop, colour })
+        }
+        if group { depth += 1 }
+        at = end + 1
+    }
+    if depth != 0 || at != n - 6 || gain <= cost { return s.clone() }
+    let out = std.text.with_capacity(n)
+    out.push(s[0..root])
+    out.push(" fill=\"")
+    out.push(best)
+    out.push("\"")
+    let copied = root
+    for b in branches {
+        if b.colour == best || b.colour.is_empty() {
+            out.push(s[copied..b.start])
+            if b.colour.is_empty() { out.push(" fill=\"#000\"") }
+            copied = b.stop
+        }
+    }
+    out.push(s[copied..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "shared root colour preserves nonconsecutive paint and restores default black" {
+    let a = "<svg viewBox='0 0 10 10'><path fill='#ab3' d='M1 2'/><circle r='2'/><path fill='#ab3' d='M3 4'/><path fill='#ab3' d='M4 5'/></svg>"
+    let result = outline_palette(a)
+    assert result.len() < a.len()
+    assert result.contains("fill=\"#ab3\"><path d=")
+    assert result.contains("<circle fill=\"#000\" r=")
+}
+
+test "remove only fill-only groups after moving their paint" {
+    let a = "<svg viewBox='0 0 20 20'><g fill='#abc'><path d='M0 0'/><g transform='scale(2)'><path fill='#cba' d='M1 2'/></g></g></svg>"
+    assert outline_palette(a) == "<svg viewBox='0 0 20 20' fill=\"#abc\"><path d='M0 0'/><g transform='scale(2)'><path fill='#cba' d='M1 2'/></g></svg>"
+    let b = a.replace("<g fill", "<g id='ref' fill")
+    assert outline_palette(b) == b
+}

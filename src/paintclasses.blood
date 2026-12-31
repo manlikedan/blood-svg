@@ -1,0 +1,159 @@
+namespace svgopt
+
+// Factor runs of literal paint attributes without moving properties
+// between elements. Never merge with an existing cascade.
+priv fn paint_literal(key: str, value: str) -> bool {
+    if key == "stroke" || key == "fill" {
+        return outline_hex(value) || value == "none" || value == "currentColor"
+    }
+    if key == "stroke-linecap" { return value == "round" || value == "butt" || value == "square" }
+    if key == "stroke-linejoin" { return value == "round" || value == "bevel" || value == "miter" }
+    if key == "fill-rule" || key == "clip-rule" { return value == "nonzero" || value == "evenodd" }
+    if key == "stroke-width" || key == "stroke-miterlimit" || key == "stroke-opacity"
+        || key == "fill-opacity" || key == "opacity" {
+        return shape_decimal(value) && !value.starts_with("-")
+    }
+    false
+}
+
+@derive(Copy)
+priv struct PaintRun {
+    start: u64,
+    end: u64,
+    index: u64
+}
+
+priv fn share_paint_runs(s: str) -> str {
+    let n = s.len()
+    if n < 512 || n > 262144 || !s.starts_with("<svg ") || !s.ends_with("</svg>")
+        || !s.contains(" stroke") && !s.contains(" fill-") && !s.contains(" opacity=") && !s.contains(" fill=")
+        || s.contains("style") || s.contains(" class=") || s.contains(" on")
+        || s.contains("<script") || s.contains("<animate") || s.contains("<set") || s.contains("<discard")
+        || s.contains("<foreignObject") || s.contains("<text") || s.contains("<switch") || s.contains("<link")
+        || s.contains("<?") || s.contains("<!") || s.contains("&") || s.contains("\\") || s.contains("xml:base")
+        || s.contains("url(") && analyse(s) is .None || mixed_url(s) || s.contains("var(") || s.contains("context-") { return s.clone() }
+    let root = tag_end(s, 4)
+    if root >= n - 6 { return s.clone() }
+    let runs: Vec<PaintRun> = []
+    let counts: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let lookup: Map<str, u64> = Map.new()
+    let rules: Vec<str> = []
+    let at = root + 1
+    while at < n - 6 {
+        let p = std.bytes.find_byte(s, at, n, '<')
+        if p >= n - 1 { return s.clone() }
+        let end = tag_end(s, p + 1)
+        if end == n { return s.clone() }
+        at = end + 1
+        if s.byte(p + 1) == '/' { continue }
+        let k = name_end(s, p + 1)
+        let tag = s[p + 1..k]
+        if tag == "svg" || tag.contains(":") { return s.clone() }
+        if !shape_tag(tag) && tag != "g" && tag != "use" {
+            if s[k..end].contains("href") { return s.clone() }
+            continue
+        }
+        let stop = if s.byte(end - 1) == '/' { end - 1 } else { end }
+        let i = k
+        let from = i
+        let css = ""
+        let used = false
+        while i <= stop {
+            let next = stop + 1
+            let literal = false
+            if i < stop {
+                if s.byte(i) != ' ' { return s.clone() }
+                let key_end = name_end(s, i + 1)
+                if key_end + 2 >= stop || s.byte(key_end) != '=' { return s.clone() }
+                let q = s.byte(key_end + 1)
+                if q != 34 && q != 39 { return s.clone() }
+                let v = std.bytes.find_byte(s, key_end + 2, stop, q)
+                if v == stop { return s.clone() }
+                let name = s[i + 1..key_end]
+                let value = s[key_end + 2..v]
+                if name.ends_with("href") && !value.starts_with("#") { return s.clone() }
+                literal = !used && paint_literal(name, value)
+                if literal {
+                    if !css.is_empty() { css.push(";") }
+                    css.push(name)
+                    css.push(":")
+                    css.push(value)
+                }
+                next = v + 1
+            }
+            if !literal {
+                if !used && i - from > 11 {
+                    let index = if lookup.get_view(s[from..i]) is .Some(id) {
+                        counts[id] += 1
+                        id
+                    } else {
+                        let id = rules.len()
+                        if id >= 4096 { return s.clone() }
+                        lookup.insert(s[from..i].clone(), id)
+                        counts.push(1)
+                        sizes.push(i - from)
+                        rules.push(css.clone())
+                        id
+                    }
+                    runs.push(PaintRun { start: from, end: i, index })
+                    used = true
+                }
+                from = next
+                css.clear()
+            }
+            i = next
+        }
+    }
+    let sheet = ""
+    let names: Vec<str> = []
+    let serial: u64 = 0
+    for i in 0..rules.len() {
+        let id = short_id(serial)
+        let cost = rules[i].len() + id.len() + 3 + counts[i] * (9 + id.len())
+        if counts[i] < 2 || sizes[i] * counts[i] <= cost {
+            names.push("")
+            continue
+        }
+        sheet.push(".")
+        sheet.push(id)
+        sheet.push("{")
+        sheet.push(rules[i])
+        sheet.push("}")
+        names.push(id)
+        serial += 1
+    }
+    if sheet.is_empty() { return s.clone() }
+    let out = std.text.with_capacity(n)
+    out.push(s[0..root + 1])
+    out.push("<style>")
+    out.push(sheet)
+    out.push("</style>")
+    let cursor = root + 1
+    for run in runs.view_of() {
+        if names[run.index].is_empty() { continue }
+        out.push(s[cursor..run.start])
+        out.push(" class=\"")
+        out.push(names[run.index])
+        out.push("\"")
+        cursor = run.end
+    }
+    out.push(s[cursor..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "paint classes require literal static attributes and a net saving" {
+    let body = ""
+    for _ in 0..14 { body.push("<path stroke=\"#aca\" stroke-width=\".3\" d=\"M0 0v2\"/>") }
+    let src = "<svg viewBox=\"0 0 24 24\">${body}</svg>"
+    let compact = share_paint_runs(src)
+    assert compact.contains("<style>.a{stroke:#aca;stroke-width:.3}</style>")
+    assert compact.contains("<path class=\"a\" d=\"M0 0v2\"/>")
+    assert share_paint_runs(compact) == compact
+    let external = "<svg viewBox=\"0 0 24 24\">${body}<use href=\"other.svg#a\"/></svg>"
+    assert share_paint_runs(external) == external
+    let scoped = "<svg class=\"x\">${body}</svg>"
+    assert share_paint_runs(scoped) == scoped
+    assert !paint_literal("fill", "red}.a{fill:blue")
+    assert !paint_literal("stroke-width", "3!important")
+}

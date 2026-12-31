@@ -1,0 +1,199 @@
+namespace svgopt
+
+// Optional visual modes only. Re-express supported SVG lengths as paths
+// without decimal rounding. Some renderers evaluate length attributes and
+// path coordinates at different precision. Exact mode keeps its grid guard.
+priv fn shape_decimal(v: str) -> bool {
+    if v.is_empty() || v.len() > 24 { return false }
+    let i = if v.byte(0) == '-' { 1u64 } else { 0u64 }
+    let start = i
+    while i < v.len() && digit(v.byte(i)) { i += 1 }
+    if i == v.len() { return i > start }
+    if v.byte(i) != '.' || i + 1 == v.len() { return false }
+    i += 1
+    while i < v.len() && digit(v.byte(i)) { i += 1 }
+    i == v.len()
+}
+
+priv fn shape_positive(v: str) -> bool {
+    if v.is_empty() || v.starts_with("-") { return false }
+    let i: u64 = 0
+    while i < v.len() {
+        if v.byte(i) != '0' && v.byte(i) != '.' { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn shape_points(v: str) -> bool {
+    let i = skip_space(v, 0)
+    let count: u64 = 0
+    while i < v.len() {
+        let begin = i
+        while i < v.len() && !space(v.byte(i)) && v.byte(i) != ',' { i += 1 }
+        if !shape_decimal(v[begin..i]) { return false }
+        count += 1
+        i = skip_space(v, i)
+        if i < v.len() && v.byte(i) == ',' {
+            i = skip_space(v, i + 1)
+            if i == v.len() { return false }
+        }
+    }
+    count >= 4 && count % 2 == 0
+}
+
+// Restrict inline and class-only styles to presentation properties.
+// Exclude geometry properties, CSS escapes and custom declarations.
+priv fn shape_declarations(css: str) -> bool {
+    let n = css.len()
+    let i = skip_space(css, 0)
+    while i < n {
+        let start = i
+        while i < n && !space(css.byte(i)) && css.byte(i) != ':' { i += 1 }
+        let prop = css[start..i]
+        if prop != "fill" && prop != "stroke" && prop != "opacity" && prop != "color"
+            && !prop.starts_with("stroke-") && !prop.starts_with("fill-")
+            && prop != "clip-rule" && prop != "paint-order" && prop != "visibility"
+            && prop != "display" { return false }
+        i = skip_space(css, i)
+        if i == n || css.byte(i) != ':' { return false }
+        let stop = std.bytes.find_byte(css, i + 1, n, ';')
+        if stop == n { break }
+        i = skip_space(css, stop + 1)
+    }
+    true
+}
+
+priv fn shape_css(s: str) -> bool {
+    let n = s.len()
+    let p = s.find("<style") ?? n
+    if p == n { return true }
+    if !safe_class_css(s) { return false }
+    let i = std.bytes.find_byte(s, p, n, '>')
+    if i == n { return false }
+    let stop = s.find_from("</style>", i + 1) ?? n
+    if stop == n { return false }
+    while i < stop {
+        let open = std.bytes.find_byte(s, i, stop, '{')
+        if open == stop { break }
+        let close = std.bytes.find_byte(s, open + 1, stop, '}')
+        if close == stop || !shape_declarations(s[open + 1..close]) { return false }
+        i = close + 1
+    }
+    true
+}
+
+pub fn pack_shape(tag: str, attrs: str, fill_only: bool, grid: i64) -> Option<str> {
+    shape_path(tag, attrs, fill_only, grid, false)
+}
+
+priv fn shape_path(tag: str, attrs: str, fill_only: bool, grid: i64, detail: bool) -> Option<str> {
+    let line = tag == "line"
+    let rect = tag == "rect"
+    let x = ""
+    let y = ""
+    let u = ""
+    let v = ""
+    let points = ""
+    let kept = ""
+    let i: u64 = 0
+    let n = attrs.len()
+    while i < n {
+        let lead = i
+        i = skip_space(attrs, i)
+        if i == n { break }
+        let stop = name_end(attrs, i)
+        if i == stop || stop + 2 >= n || attrs.byte(stop) != '=' { return .None }
+        let key = attrs[i..stop]
+        let q = attrs.byte(stop + 1)
+        if q != 34 && q != 39 { return .None }
+        let end = std.bytes.find_byte(attrs, stop + 2, n, q)
+        if end == n { return .None }
+        let value = attrs[stop + 2..end]
+        i = end + 1
+        if !line && !rect && key == "points" {
+            if !points.is_empty() || !shape_points(value) { return .None }
+            points = value.clone()
+        } else if line && (key == "x1" || key == "x2" || key == "y1" || key == "y2")
+            || rect && (key == "x" || key == "y" || key == "width" || key == "height") {
+            if !shape_decimal(value) { return .None }
+            if (key == "x1" || key == "x") && x.is_empty() { x = value.clone() }
+            else if (key == "y1" || key == "y") && y.is_empty() { y = value.clone() }
+            else if (key == "x2" || key == "width") && u.is_empty() { u = value.clone() }
+            else if (key == "y2" || key == "height") && v.is_empty() { v = value.clone() }
+            else { return .None }
+        } else if key == "fill" || key == "stroke" || key.starts_with("stroke-")
+            || key.starts_with("fill-") || key.starts_with("aria-") || key == "role"
+            || key == "opacity" || key == "class" || key == "transform" || key == "color"
+            || key == "style" && shape_declarations(value) {
+            kept.push(attrs[lead..i])
+        } else { return .None }
+    }
+    // Length and point-list parsers need not round decimal values
+    // like path parsers. Keep decimal endpoints on stroked primitives.
+    if detail && (fine_fraction(points, 2) || !fill_only && (fine_fraction(x, 2)
+        || fine_fraction(y, 2) || fine_fraction(u, 2) || fine_fraction(v, 2))) { return .None }
+    let d = "M"
+    if rect || line {
+        if x.is_empty() { x = "0" }
+        if y.is_empty() { y = "0" }
+        d.push(x)
+        d.push(" ")
+        d.push(y)
+        if rect {
+            if !shape_positive(u) || !shape_positive(v) { return .None }
+            d.push("h")
+            d.push(u)
+            d.push("v")
+            d.push(v)
+            d.push("h-")
+            d.push(u)
+            d.push("z")
+        } else {
+            if u.is_empty() { u = "0" }
+            if v.is_empty() { v = "0" }
+            if x == u && y == v { return .None }
+            d.push("L")
+            d.push(u)
+            d.push(" ")
+            d.push(v)
+        }
+    } else {
+        if points.is_empty() { return .None }
+        d.push(points)
+        if tag == "polygon" { d.push("z") }
+    }
+    kept.push(" d=\"")
+    kept.push(path_for_grid(compact_path(d), fill_only, grid))
+    kept.push("\"")
+    if kept.len() + 4 >= attrs.len() + tag.len() { return .None }
+    .Some(kept)
+}
+
+// Bound work to static geometry and presentation-only styles.
+pub fn allow_shapes(s: str) -> bool {
+    if (!s.contains("<line") && !s.contains("<poly") && !s.contains("<rect"))
+        || s.contains("<marker") || s.contains("marker-") || s.contains("<switch")
+        || s.contains("<filter") || s.contains("<mask") || s.contains("<clipPath")
+        || s.contains("<pattern") || s.contains("<textPath") || s.contains("<metadata")
+        || s.contains("url(") || s.contains("\\") || s.contains("&") { return false }
+    shape_css(s)
+}
+
+test "visual mode packs fractional lengths and preserves labels" {
+    let attrs = r#" aria-label="Plot" x1="33.45" x2="30.94" y1="27.62" y2="44.63""#
+    let packed = pack_shape("line", attrs, false, 1) ?? ""
+    assert packed.contains("aria-label=\"Plot\"")
+    assert packed.contains(" d=")
+    assert !packed.contains(" x1=")
+    assert (pack_shape("polygon", r#" points="1,2 3,4 5,6""#, true, 1) ?? "").contains("z")
+}
+
+test "visual shape packing rejects unsupported CSS and geometry" {
+    let s = r#"<svg><style>line{stroke:blue}</style><line x1="1" y1="2" x2="3" y2="4"/></svg>"#
+    assert !allow_shapes(s)
+    assert (pack_shape("rect", r#" width="00.00" height="5" stroke="blue""#, false, 1) ?? "").is_empty()
+    assert (pack_shape("rect", r#" width="20" height="10" rx="1""#, false, 1) ?? "").is_empty()
+    assert (pack_shape("polygon", r#" points="1 2 3""#, true, 1) ?? "").is_empty()
+    assert (pack_shape("line", r#" id="y" x1="1" y1="2" x2="3" y2="4""#, false, 1) ?? "").is_empty()
+}

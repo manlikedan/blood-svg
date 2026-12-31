@@ -1,0 +1,321 @@
+namespace svgopt
+
+// Some exporters draw labels as rows of references to bare paths.
+// Work only with a closed set of local path targets. Keep text, CSS,
+// effects, nested viewports and references to groups out of this pass.
+priv fn glyph_id(s: str) -> bool {
+    if s.is_empty() || s.len() > 16 { return false }
+    for i in 0..s.len() { if !ascii_letter(s.byte(i)) { return false } }
+    true
+}
+
+// matrix(1 0 0 -1 x y) = scale(1 -1) translate(x -y).
+// Negation is exact. Keep both magnitudes in their original spelling.
+priv fn reflected_use(tag: str, mut out: str) -> bool {
+    let prefix = " transform=\"matrix(1 0 0 -1 "
+    let p = tag.find(prefix) ?? return false
+    if !tag.ends_with(")\"/>") { return false }
+    let start = p + prefix.len()
+    let stop = tag.len() - 4
+    if start >= stop { return false }
+    let space_at = std.bytes.find_byte(tag, start, stop, ' ')
+    if space_at == stop { return false }
+    let x = tag[start..space_at]
+    let y = tag[space_at + 1..stop]
+    if !shape_decimal(x) || !shape_decimal(y) { return false }
+    out.push(tag[0..p])
+    out.push(" x=\"")
+    out.push(x)
+    out.push("\" y=\"")
+    if y.starts_with("-") { out.push(y[1..y.len()]) }
+    else { out.push("-"); out.push(y) }
+    out.push("\"/>")
+    true
+}
+
+@derive(Copy)
+priv struct GlyphRun {
+    start: u64,
+    end: u64,
+    group: u64
+}
+
+// Repeated complete rows share the first row in situ. Every child
+// keeps its original position relative to the row's inherited transform.
+priv fn glyph_rows(s: str, mut used: Set<str>) -> str {
+    let n = s.len()
+    let spans: Vec<GlyphRun> = []
+    let keys: Map<str, u64> = Map.new()
+    let counts: Vec<u64> = []
+    let names: Vec<str> = []
+    let at: u64 = 0
+    while at < n {
+        let p = s.find_from("<use ", at) ?? n
+        if p == n { break }
+        let end = p
+        while end < n && s[end..n].starts_with("<use ") {
+            let stop = tag_end(s, end + 5)
+            if stop == n { return s.clone() }
+            end = stop + 1
+        }
+        at = end
+        if end - p < 36 { continue }
+        let group = if keys.get_view(s[p..end]) is .Some(k) {
+            counts[k] += 1
+            k
+        } else {
+            let k = counts.len()
+            keys.insert(s[p..end].clone(), k)
+            names.push("")
+            counts.push(1)
+            k
+        }
+        spans.push(GlyphRun { start: p, end, group })
+    }
+    let serial: u64 = 0
+    let out = std.text.with_capacity(n)
+    let cursor: u64 = 0
+    for span in spans.view_of() {
+        let k = span.group
+        if counts[k] <= 1 { continue }
+        out.push(s[cursor..span.start])
+        if names[k].is_empty() {
+            let id = short_id(serial)
+            while used.contains(id) {
+                serial += 1
+                id = short_id(serial)
+            }
+            serial += 1
+            names[k] = id.clone()
+            out.push("<g id=\"")
+            out.push(id)
+            out.push("\">")
+            out.push(s[span.start..span.end])
+            out.push("</g>")
+        } else {
+            out.push("<use href=\"#")
+            out.push(names[k])
+            out.push("\"/>")
+        }
+        cursor = span.end
+    }
+    if cursor == 0 { return s.clone() }
+    out.push(s[cursor..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+priv fn compact_glyphs(s: str) -> str {
+    let n = s.len()
+    if n < 512 || n > 524288 || !s.starts_with("<svg ") || !s.ends_with("</defs></svg>")
+        || !s.contains("<use href=\"#") || s.contains("style") || s.contains(" class=")
+        || s.contains(" on") || s.contains("url(") || mixed_url(s) || s.contains("var(")
+        || s.contains("context-") || s.contains("xml:") || s.contains("marker") || s.contains("filter")
+        || s.contains("mask") || s.contains("clip-") || s.contains("vector-effect")
+        || s.contains("transform-origin") || s.contains("transform-box") || s.contains("&")
+        || s.contains("aria-") || s.contains("tabindex") || s.contains("role=")
+        || s.contains("pointer-events") || s.contains("focusable") || s.contains("mix-blend")
+        || s.contains("\\") || s.contains("<?") || s.contains("<!") { return s.clone() }
+    let defs = s.find("<defs>") ?? return s.clone()
+    let limit = n - 13
+    let start = defs + 6
+    if start >= limit || s[0..defs].contains(" id=") { return s.clone() }
+    let lookup: Map<str, u64> = Map.new()
+    let used: Set<str> = Set.new()
+    let records: Vec<str> = []
+    let counts: Vec<u64> = []
+    let choices: Vec<u64> = []
+    let gains: Vec<u64> = []
+    let head = "<path id=\""
+    let pos = start
+    while pos < limit {
+        if !s[pos..limit].starts_with(head) || records.len() >= 4096 { return s.clone() }
+        let id_start = pos + head.len()
+        let id_end = std.bytes.find_byte(s, id_start, limit, '"')
+        if id_end >= limit || !s[id_end..limit].starts_with("\" d=\"") { return s.clone() }
+        let id = s[id_start..id_end]
+        if !glyph_id(id) || !used.insert(id.clone()) { return s.clone() }
+        let stop = std.bytes.find_byte(s, id_end + 5, limit, '"')
+        if stop + 3 > limit || !s[stop..limit].starts_with("\"/>") { return s.clone() }
+        lookup.insert(id.clone(), records.len())
+        counts.push(0)
+        choices.push(n)
+        gains.push(0)
+        records.push(s[pos..stop + 3].clone())
+        pos = stop + 3
+    }
+    let use_head = "<use href=\"#"
+    let cursor: u64 = 0
+    let active = n
+    let flipped = ""
+    let out = std.text.with_capacity(n)
+    pos = tag_end(s, 4) + 1
+    while pos <= defs {
+        let end = tag_end(s, pos + 1)
+        if end >= n { return s.clone() }
+        let tag = s[pos..end + 1]
+        let matched = false
+        if tag.starts_with(use_head) && tag.ends_with("/>") {
+            let id_end = std.bytes.find_byte(tag, use_head.len(), tag.len(), '"')
+            if lookup.get_view(tag[use_head.len()..id_end]) is .None { return s.clone() }
+            let attrs = tag[id_end + 1..tag.len() - 2]
+            if attrs.contains("href") || attrs.contains("width=") || attrs.contains("height=") { return s.clone() }
+            if !attrs.contains(" x=") && !attrs.contains(" y=") {
+                matched = reflected_use(tag, mut flipped)
+                if matched && active == n { active = pos }
+            }
+        } else if pos != defs && tag != "</g>" && !tag.starts_with("<g ") && !tag.starts_with("<path ") {
+            return s.clone()
+        }
+        if !matched && active != n {
+            if flipped.len() + 32 < pos - active {
+                out.push(s[cursor..active])
+                out.push("<g transform=\"scale(1 -1)\">")
+                out.push(flipped)
+                out.push("</g>")
+                cursor = pos
+            }
+            active = n
+            flipped.clear()
+        }
+        if pos == defs { break }
+        pos = end + 1
+    }
+    if pos != defs { return s.clone() }
+    out.push(s[cursor..defs])
+    // Prefer complete row reuse before moving any definitions.
+    let body = glyph_rows(out, mut used)
+    // Inline a singleton or use the first unpositioned instance as
+    // a target. Never bake an instance's paint into the shared path.
+    let sites: Vec<GlyphRun> = []
+    pos = 0
+    while pos < body.len() {
+        let p = body.find_from(use_head, pos) ?? body.len()
+        if p == body.len() { break }
+        let id_end = std.bytes.find_byte(body, p + use_head.len(), body.len(), '"')
+        let end = tag_end(body, p + 5)
+        if id_end >= end || end >= body.len() { return s.clone() }
+        pos = end + 1
+        let k = lookup.get_view(body[p + use_head.len()..id_end]) ?? records.len()
+        if k == records.len() { continue }
+        counts[k] += 1
+        let attrs = body[id_end + 1..end - 1]
+        let gain: u64 = 0
+        if attrs.is_empty() { gain = 16 }
+        else if !attrs.contains(" x=") && !attrs.contains(" y=") { gain = 9 }
+        else if attrs.starts_with(" x=\"") && attrs.ends_with("\"") && attrs.len() > 5
+            && shape_decimal(attrs[4..attrs.len() - 1]) { gain = 1 }
+        if gain > gains[k] {
+            choices[k] = p
+            gains[k] = gain
+            sites.push(GlyphRun { start: p, end, group: k })
+        }
+    }
+    out.clear()
+    cursor = 0
+    for site in sites.view_of() {
+        let k = site.group
+        if choices[k] != site.start || gains[k] == 1 && counts[k] != 1 { continue }
+        let id_end = std.bytes.find_byte(body, site.start + use_head.len(), site.end, '"')
+        let attrs = body[id_end + 1..site.end - 1]
+        out.push(body[cursor..site.start])
+        if counts[k] == 1 {
+            out.push("<path")
+            if gains[k] == 1 {
+                out.push(" transform=\"translate(")
+                out.push(attrs[4..attrs.len() - 1])
+                out.push(")\"")
+            } else { out.push(attrs) }
+            let d = std.bytes.find_byte(records[k], head.len(), records[k].len(), '"')
+            out.push(records[k][d + 1..records[k].len()])
+        } else {
+            if !attrs.is_empty() { out.push("<g"); out.push(attrs); out.push(">") }
+            out.push(records[k])
+            if !attrs.is_empty() { out.push("</g>") }
+        }
+        records[k] = ""
+        cursor = site.end + 1
+    }
+    out.push(body[cursor..body.len()])
+    let opened = false
+    for record in records.view_of() {
+        if record.is_empty() { continue }
+        if !opened { out.push("<defs>"); opened = true }
+        out.push(record)
+    }
+    if opened { out.push("</defs>") }
+    out.push("</svg>")
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "reflected labels retain signs and reject unexpected coordinates" {
+    let out = ""
+    assert reflected_use("<use href=\"#a\" transform=\"matrix(1 0 0 -1 19.34 -2.1)\"/>", mut out)
+    assert out == "<use href=\"#a\" x=\"19.34\" y=\"2.1\"/>"
+    assert !reflected_use("<use href=\"#a\" transform=\"matrix(1 0 0 -1 1 2 3)\"/>", mut out)
+}
+
+test "local glyph rows reuse geometry and preserve painting order" {
+    let body = ""
+    for _ in 0..10 { body.push("<g fill=\"#fff\"><use href=\"#a\"/><use href=\"#b\" x=\"5\"/></g>") }
+    let src = "<svg viewBox=\"0 0 20 20\">${body}<defs><path id=\"a\" d=\"M0 0h1v1Z\"/><path id=\"b\" d=\"M1 0h1v1Z\"/></defs></svg>"
+    let result = compact_glyphs(src)
+    assert result.len() < src.len()
+    assert result.contains("<g id=\"c\"><path d=\"M0 0h1v1Z\"/>")
+    assert result.contains("<use href=\"#c\"/>")
+    assert result.contains("transform=\"translate(5)\"")
+    let unsafe_doc = src.replace("href=\"#a\"", "href=\"other.svg#a\"")
+    assert compact_glyphs(unsafe_doc) == unsafe_doc
+}
+
+// Convert only quoted local links on use elements. Embedded and external
+// resources, competing href attributes and other XLink attributes stay put.
+priv fn local_href(s: str) -> str {
+    let ns = " xmlns:xlink=\"http://www.w3.org/1999/xlink\""
+    let n = s.len()
+    let p = s.find(ns) ?? return s.clone()
+    if !s.starts_with("<svg ") || p >= tag_end(s, 4) || s.contains(" href=")
+        || s.contains("style") || s.contains(" on") || s.contains("<script") || s.contains("<animate")
+        || s.contains("<set") || s.contains("<foreignObject") || s.contains("<!")
+        || s.contains("<text") || s.contains("<?") || s.contains("xml:base")
+        || s.contains("&") || (s.find_from("xmlns:xlink=", p + ns.len()) ?? n) != n {
+        return s.clone()
+    }
+    let out = std.text.with_capacity(n)
+    out.push(s[0..p])
+    let cursor = p + ns.len()
+    let at = tag_end(s, 4) + 1
+    while at < n {
+        if s.byte(at) != '<' { return s.clone() }
+        let end = tag_end(s, at + 1)
+        if end >= n { return s.clone() }
+        if s[at..end].starts_with("<use ") {
+            let i = at + 4
+            while i < end && s.byte(i) == ' ' {
+                let k = name_end(s, i + 1)
+                if k + 2 >= end || s.byte(k) != '=' { return s.clone() }
+                let quote = s.byte(k + 1)
+                if quote != '"' && quote != 39 { return s.clone() }
+                let stop = std.bytes.find_byte(s, k + 2, end, quote)
+                if stop >= end { return s.clone() }
+                if s[i + 1..k] == "xlink:href" {
+                    if s.byte(k + 2) != '#' { return s.clone() }
+                    out.push(s[cursor..i + 1])
+                    cursor = i + 7
+                }
+                i = stop + 1
+            }
+        }
+        at = end + 1
+    }
+    out.push(s[cursor..n])
+    if out.contains("xlink:") { s.clone() } else { out }
+}
+
+test "local links omit only an otherwise unused standard namespace" {
+    let src = "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\"><path id=\"q\"/><use xlink:href=\"#q\"/></svg>"
+    assert local_href(src) == "<svg><path id=\"q\"/><use href=\"#q\"/></svg>"
+    let external = src.replace("#q", "other.svg#q")
+    assert local_href(external) == external
+    let dual = src.replace(" xlink:href=", " href='#q' xlink:href=")
+    assert local_href(dual) == dual
+}

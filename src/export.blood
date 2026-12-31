@@ -1,0 +1,397 @@
+namespace svgopt
+
+@derive(Copy)
+struct ClassSpan { start: u64, end: u64 }
+struct StyleRule { name: str, body_start: u64, body_end: u64 }
+struct DocumentInfo {
+    style_start: u64,
+    content_start: u64,
+    content_end: u64,
+    style_end: u64,
+    classes: Vec<ClassSpan>,
+}
+
+priv fn css_name_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn css_name_part(c: u8) -> bool {
+    css_name_start(c) || digit(c) || c == '-'
+}
+
+priv fn parse_rules(css: str) -> Option<Vec<StyleRule>> {
+    let rules: Vec<StyleRule> = []
+    let present: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < css.len() {
+        i = skip_space(css, i)
+        if i == css.len() { break }
+        if css.byte(i) != '.' { return .None }
+        let start = i + 1
+        i = start
+        if i >= css.len() || !css_name_start(css.byte(i)) { return .None }
+        while i < css.len() && css_name_part(css.byte(i)) { i += 1 }
+        let name = css[start..i].clone()
+        let j = skip_space(css, i)
+        if j >= css.len() || css.byte(j) != '{' { return .None }
+        let body_start = j + 1
+        i = body_start
+        while i < css.len() && css.byte(i) != '}' {
+            let c = css.byte(i)
+            if c == '{' || c == '\'' || c == '"' || c == '\\' { return .None }
+            if i + 1 < css.len() && css.byte(i) == '/' && css.byte(i + 1) == '*' { return .None }
+            i += 1
+        }
+        if i >= css.len() { return .None }
+        if !present.insert(name.clone()) { return .None }
+        rules.push(StyleRule { name: move name, body_start, body_end: i })
+        i += 1
+    }
+    .Some(rules)
+}
+
+priv fn parse_document(s: str) -> Option<DocumentInfo> {
+    if !s.starts_with("<svg") || s.starts_with("\u{feff}") { return .None }
+    let classes: Vec<ClassSpan> = []
+    let stack: Vec<str> = []
+    let style_count: u64 = 0
+    let style_start = s.len()
+    let content_start = s.len()
+    let content_end = s.len()
+    let style_end = s.len()
+    let saw_root = false
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let p = std.bytes.find_byte(s, i, n, '<')
+        if p == n { break }
+        if p + 4 <= n && s[p..n].starts_with("<!--") {
+            let stop = s.find_from("-->", p + 4) ?? n
+            if stop == n { return .None }
+            i = stop + 3
+            continue
+        }
+        if p + 2 <= n && s[p..n].starts_with("<?") {
+            if p != 0 || !s[p..n].starts_with("<?xml ") { return .None }
+            let stop = s.find_from("?>", p + 6) ?? n
+            if stop == n { return .None }
+            i = stop + 2
+            continue
+        }
+        if p + 2 <= n && s[p..n].starts_with("<!") { return .None }
+        if p + 2 <= n && s[p..n].starts_with("</") {
+            let name_start = p + 2
+            let name_end_pos = name_end(s, name_start)
+            if name_end_pos == name_start || name_end_pos >= n { return .None }
+            let tag = s[name_start..name_end_pos]
+            let stop = skip_space(s, name_end_pos)
+            if stop >= n || s.byte(stop) != '>' || stack.len() == 0 { return .None }
+            let expected = stack.pop() ?? ""
+            if expected != tag { return .None }
+            i = stop + 1
+            if stack.len() == 0 && i < n && skip_space(s, i) < n { return .None }
+            continue
+        }
+        let tag_start = p + 1
+        let tag_end = name_end(s, tag_start)
+        if tag_end == tag_start || tag_end >= n { return .None }
+        let tag = s[tag_start..tag_end]
+        if tag.contains(":") || tag == "script" || tag == "foreignObject" || tag == "set"
+            || tag == "discard" || tag.starts_with("animate") || tag == "link" { return .None }
+        if stack.len() == 0 {
+            if saw_root || tag != "svg" { return .None }
+            saw_root = true
+        }
+        let attrs: Set<str> = Set.new()
+        let style_attrs: u64 = 0
+        let type_ok = true
+        i = tag_end
+        while i < n {
+            i = skip_space(s, i)
+            if i >= n { return .None }
+            if s.byte(i) == '>' { i += 1; break }
+            if s.byte(i) == '/' {
+                if i + 1 >= n || s.byte(i + 1) != '>' { return .None }
+                i += 2
+                break
+            }
+            let key_start = i
+            let key_end = name_end(s, i)
+            if key_end == key_start || key_end >= n { return .None }
+            let key = s[key_start..key_end]
+            if !attrs.insert(key.clone()) { return .None }
+            if key.starts_with("on") { return .None }
+            i = skip_space(s, key_end)
+            if i >= n || s.byte(i) != '=' { return .None }
+            i = skip_space(s, i + 1)
+            if i >= n || (s.byte(i) != '"' && s.byte(i) != '\'') { return .None }
+            let quote = s.byte(i)
+            let value_start = i + 1
+            let value_end = std.bytes.find_byte(s, value_start, n, quote)
+            if value_end == n { return .None }
+            let value = s[value_start..value_end]
+            if key == "class" {
+                if value.contains("&") { return .None }
+                classes.push(ClassSpan { start: value_start, end: value_end })
+            }
+            if key == "href" || key == "xlink:href" {
+                if !value.is_empty() && !value.starts_with("#") { return .None }
+            }
+            if tag == "style" {
+                if key == "type" {
+                    if value != "text/css" { type_ok = false }
+                } else {
+                    style_attrs += 1
+                }
+            }
+            i = value_end + 1
+        }
+        let self_closing = s[i - 2..i] == "/>"
+        if tag == "style" {
+            style_count += 1
+            if style_count != 1 || !type_ok || style_attrs != 0 || self_closing { return .None }
+            style_start = p
+            content_start = i
+            let close = s.find_from("</style>", content_start) ?? n
+            if close == n { return .None }
+            content_end = close
+            style_end = close + 8
+            stack.push(tag.clone())
+            let expected = stack.pop() ?? ""
+            if expected != "style" { return .None }
+            i = style_end
+        } else if !self_closing {
+            stack.push(tag.clone())
+        }
+    }
+    if !saw_root || stack.len() != 0 || style_count != 1 { return .None }
+    .Some(DocumentInfo { style_start, content_start, content_end, style_end, classes })
+}
+
+priv fn add_class_tokens(value: str, mut used: Set<str>, mut reserved: Set<str>) {
+    let i: u64 = 0
+    while i < value.len() {
+        while i < value.len() && space(value.byte(i)) { i += 1 }
+        let start = i
+        while i < value.len() && !space(value.byte(i)) { i += 1 }
+        if i > start {
+            let name = value[start..i].clone()
+            used.insert(name.clone())
+            reserved.insert(move name)
+        }
+    }
+}
+
+priv fn short_name(index: u64) -> str {
+    let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let out = std.text.with_capacity(4)
+    if index < 26 {
+        out.push_byte(alphabet.byte(index) & 127)
+    } else if index < 962 {
+        let value = index - 26
+        out.push_byte(alphabet.byte(value / 36) & 127)
+        out.push_byte(alphabet.byte(value % 36) & 127)
+    } else {
+        out.push("z")
+        std.text.push_u64(mut out, index)
+    }
+    out
+}
+
+priv fn property_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '-' || c == '_'
+}
+
+// Remove only declaration-boundary whitespace and redundant trailing
+// semicolons. Values containing strings, escapes, references, or functions
+// retain their original bytes because their grammar needs a full CSS parser.
+priv fn minify_css_body(css: str, start: u64, stop: u64) -> Option<str> {
+    let out = std.text.with_capacity(stop - start)
+    let i = start
+    while i < stop {
+        let semicolon = std.bytes.find_byte(css, i, stop, ';')
+        let end = if semicolon == stop { stop } else { semicolon }
+        let prop_start = skip_space(css, i)
+        let prop_end = end
+        let trimmed_prop_end = prop_end
+        while trimmed_prop_end > prop_start && space(css.byte(trimmed_prop_end - 1)) { trimmed_prop_end -= 1 }
+        if prop_start < trimmed_prop_end {
+            let colon = std.bytes.find_byte(css, prop_start, trimmed_prop_end, ':')
+            if colon == trimmed_prop_end { return .None }
+            let name_start = prop_start
+            let name_end = colon
+            let trimmed_name_end = name_end
+            while trimmed_name_end > name_start && space(css.byte(trimmed_name_end - 1)) { trimmed_name_end -= 1 }
+            if trimmed_name_end == name_start { return .None }
+            for pos in name_start..trimmed_name_end {
+                if !property_char(css.byte(pos)) { return .None }
+            }
+            let value_start = skip_space(css, colon + 1)
+            let value_end = trimmed_prop_end
+            if value_start >= value_end { return .None }
+            let value = css[value_start..value_end]
+            if value.contains("(") || value.contains(")") || value.contains("&")
+                || value.contains("<") || value.contains(">") || value.contains("\\")
+                || value.contains("'") || value.contains("\"") { return .None }
+            if !out.is_empty() { out.push(";") }
+            out.push(css[name_start..trimmed_name_end])
+            out.push(":")
+            let property = css[name_start..trimmed_name_end]
+            if property == "fill" || property == "color" || property == "stroke" || property == "stop-color" {
+                put_colour(mut out, value)
+            } else { out.push(value) }
+        }
+        if semicolon == stop { break }
+        i = semicolon + 1
+    }
+    .Some(out)
+}
+
+priv fn rewritten_value(value: str, renames: Map<str, str>) -> str {
+    let out = std.text.with_capacity(value.len())
+    let i: u64 = 0
+    while i < value.len() {
+        let start = i
+        if space(value.byte(i)) {
+            while i < value.len() && space(value.byte(i)) { i += 1 }
+            out.push(value[start..i])
+        } else {
+            while i < value.len() && !space(value.byte(i)) { i += 1 }
+            let token = value[start..i]
+            if renames.lookup(token) is .Some(new_name) { out.push(new_name) } else { out.push(token) }
+        }
+    }
+    out
+}
+
+/// Compresses simple standalone SVG class stylesheets. Unsupported selectors,
+/// duplicate rules, active content, or uncertain XML cause an unchanged result.
+pub fn export_styles(s: str) -> str {
+    let info = parse_document(s) ?? { return s.clone() }
+    let css = s[info.content_start..info.content_end]
+    let rules = parse_rules(css) ?? { return s.clone() }
+    if rules.is_empty() { return s.clone() }
+
+    let used: Set<str> = Set.new()
+    let reserved: Set<str> = Set.new()
+    for span in info.classes {
+        add_class_tokens(s[span.start..span.end], mut used, mut reserved)
+    }
+    for rule in rules {
+        reserved.insert(rule.name.clone())
+    }
+
+    let renames: Map<str, str> = Map.new()
+    let index: u64 = 0
+    for rule in rules {
+        if used.contains(rule.name) {
+            let candidate = short_name(index)
+            while reserved.contains(candidate) {
+                index += 1
+                candidate = short_name(index)
+            }
+            index += 1
+            if candidate.len() < rule.name.len() {
+                renames.insert(rule.name.clone(), candidate.clone())
+                reserved.insert(candidate)
+            }
+        }
+    }
+
+    let compact_css = std.text.with_capacity(css.len())
+    let kept: u64 = 0
+    for rule in rules {
+        if used.contains(rule.name) {
+            let name = renames.lookup(rule.name) ?? rule.name.clone()
+            let body_start = skip_space(css, rule.body_start)
+            let body_end = rule.body_end
+            let body_stop = body_end
+            while body_stop > body_start && space(css.byte(body_stop - 1)) { body_stop -= 1 }
+            let body = minify_css_body(css, rule.body_start, rule.body_end)
+            compact_css.push(".")
+            compact_css.push(name)
+            compact_css.push("{")
+            if body is .Some(compact) { compact_css.push(compact) } else { compact_css.push(css[body_start..body_stop]) }
+            compact_css.push("}")
+            kept += 1
+        }
+    }
+
+    let out = std.text.with_capacity(s.len())
+    let cursor: u64 = 0
+    let span_index: u64 = 0
+    let style_done = false
+    while cursor < s.len() {
+        if !style_done && cursor == info.style_start && kept == 0 {
+            cursor = info.style_end
+            style_done = true
+            continue
+        }
+        if !style_done && cursor == info.content_start {
+            out.push(compact_css)
+            cursor = info.content_end
+            style_done = true
+            continue
+        }
+        if span_index < info.classes.len() {
+            let span = info.classes[span_index]
+            if cursor == span.start {
+                out.push(rewritten_value(s[span.start..span.end], renames))
+                cursor = span.end
+                span_index += 1
+                continue
+            }
+        }
+        let next = if span_index < info.classes.len() {
+            let span = info.classes[span_index]
+            if !style_done && kept == 0 && info.style_start < span.start && info.style_start > cursor {
+                info.style_start
+            } else if !style_done && info.content_start > cursor && info.content_start < span.start {
+                info.content_start
+            } else if span.start > cursor { span.start } else { s.len() }
+        } else if !style_done && kept == 0 && info.style_start > cursor {
+            info.style_start
+        } else if !style_done && info.content_start > cursor {
+            info.content_start
+        } else { s.len() }
+        if next <= cursor { return s.clone() }
+        out.push(s[cursor..next])
+        cursor = next
+    }
+    if out.len() < s.len() { out } else { s.clone() }
+}
+
+test "shorten simple style classes and remove unused rules" {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><style type=\"text/css\">.cls-1 { fill: #ff0000; } .unused{stroke:none}.cls-2{stroke:#000}</style><path class=\"cls-1 cls-2\" d=\"M0 0\"/></svg>"
+    let output = export_styles(source)
+    assert output.contains("<style type=\"text/css\">.a{fill:#f00}.b{stroke:#000}</style>")
+    assert output.contains("class=\"a b\"")
+    assert !output.contains("unused")
+}
+
+test "compound and duplicate selectors retain exact input" {
+    let compound = "<svg><style>.a .b{fill:red}</style><path class=\"b\"/></svg>"
+    let cascade = "<svg><style>.a{fill:red}.a{fill:blue}</style><path class=\"a\"/></svg>"
+    assert export_styles(compound) == compound
+    assert export_styles(cascade) == cascade
+}
+
+test "inline style and class whitespace survive shortening" {
+    let source = "<svg><style>.long-class{fill:red}.unused{fill:blue}</style><path class=\"  long-class\t\" style=\"fill:green\"/></svg>"
+    let output = export_styles(source)
+    assert output.contains("class=\"  a\t\"")
+    assert output.contains("style=\"fill:green\"")
+    assert !output.contains("unused")
+}
+// Every selector must be a single class. This excludes attribute selectors,
+// descendant combinators, pseudo-classes, scripts and unknown external rules.
+pub fn safe_class_css(s: str) -> bool {
+    let begin = s.find("<style") ?? s.len()
+    if begin == s.len() || s.contains("<!--") && s.contains("<!--<style") || s.contains("<link") { return false }
+    let end = std.bytes.find_byte(s, begin + 6, s.len(), '>')
+    if end == s.len() || (s.find_from("<style", begin + 6) ?? s.len()) != s.len() { return false }
+    let stop = s.find_from("</style>", end + 1) ?? s.len()
+    if stop == s.len() { return false }
+    let rules = parse_rules(s[end + 1..stop]) ?? { return false }
+    !rules.is_empty()
+}

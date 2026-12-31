@@ -1,0 +1,57 @@
+namespace svgopt
+
+// A viewport-free, unclipped symbol holding a single path can be referenced
+// directly in defs. Keep real viewports, sized uses and styled symbols intact.
+pub fn direct_paths(s: str) -> str {
+    let n = s.len()
+    let start = s.find("<defs>") ?? n
+    if start == n || s.contains("<!--") || s.contains("<style") || s.contains("style=")
+        || s.contains("marker") || s.contains("<textPath") || s.contains("<svg ") && (s.find_from("<svg ", start) ?? n) < n { return s.clone() }
+    let end = s.find_from("</defs>", start + 6) ?? n
+    if end == n || s[start + 6..end].contains("<defs") { return s.clone() }
+    let pos: u64 = 0
+    while pos < n {
+        let p = s.find_from("<use ", pos) ?? n
+        if p == n { break }
+        let stop = std.bytes.find_byte(s, p + 5, n, '>')
+        if stop == n || s[p..stop].contains("width=") || s[p..stop].contains("height=") { return s.clone() }
+        pos = stop + 1
+    }
+    let pattern = "<symbol id=\""
+    let body = "\" overflow=\"visible\"><path d=\""
+    let closing = "\"/></symbol>"
+    let out = std.text.with_capacity(n)
+    let saved: u64 = 0
+    pos = start + 6
+    while pos < end {
+        let p = s.find_from(pattern, pos) ?? n
+        if p >= end { break }
+        let id = p + pattern.len()
+        if id >= end { break }
+        let q = std.bytes.find_byte(s, id, end, 34)
+        pos = id
+        if q == end || !s[q..end].starts_with(body) { continue }
+        let d = q + body.len()
+        let stop = std.bytes.find_byte(s, d, end, 34)
+        if stop == end || !s[stop..end].starts_with(closing) { continue }
+        out.push(s[saved..p])
+        out.push("<path id=\"")
+        out.push(s[id..q])
+        out.push("\" d=\"")
+        out.push(s[d..stop])
+        out.push("\"/>")
+        saved = stop + closing.len()
+        pos = saved
+    }
+    out.push(s[saved..n])
+    out
+}
+
+test "symbol dimensions and clip semantics are retained" {
+    let a = "<svg><use href=\"#p\"/><defs><symbol id=\"p\" overflow=\"visible\"><path d=\"M1 2h3\"/></symbol></defs></svg>"
+    assert direct_paths(a) == "<svg><use href=\"#p\"/><defs><path id=\"p\" d=\"M1 2h3\"/></defs></svg>"
+    let b = a.replace("<use ", "<use width=\"0\" ")
+    assert direct_paths(b) == b
+    let c = a.replace("<symbol ", "<symbol viewBox=\"0 0 8 8\" ")
+    assert direct_paths(c) == c
+}

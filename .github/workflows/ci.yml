@@ -1,0 +1,47 @@
+name: Native and integration checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # verified v6 ref
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # verified v6 ref
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install native build and rendering dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang librsvg2-dev librsvg2-bin fonts-dejavu-core
+          echo "RSVG_LIB_DIR=/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)" >> "$GITHUB_ENV"
+      - name: Install checksum-pinned Blood compiler
+        run: npm run install:blood
+      - name: Install exact Node dependencies (no lifecycle scripts)
+        run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Source-only repository boundary
+        run: npm run check:release
+      - name: Known dependency advisories
+        run: npm audit --package-lock-only --ignore-scripts
+      - name: Native checks, fixture generation and integration tests
+        env:
+          BLOOD_JOBS: '1'
+        run: npm run check
+      - name: Local web tests
+        run: npm run test:web

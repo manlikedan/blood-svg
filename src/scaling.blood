@@ -1,0 +1,384 @@
+namespace svgopt
+
+// Optional decimal-grid encoding. This pass moves decimal points without
+// rounding. The renderer will apply an inverse scale in floating point, so
+// even an exactly equivalent decimal spelling belongs in the preview modes.
+@derive(Copy)
+priv struct GridGain {
+    one: i64 = 0,
+    two: i64 = 0,
+    three: i64 = 0,
+    ok: bool = false
+}
+
+priv fn grid_transform(power: u64) -> str {
+    if power == 1 { " transform=\"scale(.1)\"" }
+    else if power == 2 { " transform=\"scale(.01)\"" }
+    else { " transform=\"scale(.001)\"" }
+}
+
+// A zero power estimates all three encodings in one pass. Only the selected
+// candidate needs another pass to emit its digits. Input is compact_path's
+// canonical grammar, including implicit argument groups and packed arc flags.
+priv fn grid_scan(d: str, power: u64, mut out: str) -> GridGain {
+    let n = d.len()
+    let result = GridGain {}
+    if n < 2 || d.byte(0) != 'M' && d.byte(0) != 'm' { return result }
+    let i: u64 = 0
+    let arity: u64 = 0
+    let arc = false
+    let zeros = "000"
+    let previous_fraction: u64 = 0
+    let ints: i64 = 0
+    let tenths: i64 = 0
+    let hundredths: i64 = 0
+    let thousandths: i64 = 0
+    let leading1: i64 = 0
+    let leading2: i64 = 0
+    let leading3: i64 = 0
+    let tight1: i64 = 0
+    let tight2: i64 = 0
+    let tight3: i64 = 0
+    while i < n {
+        let mark = d.byte(i)
+        let explicit = path_is_command(mark)
+        if explicit {
+            i += 1
+            if power != 0 { out.push_byte(mark & 127) }
+            arity = path_arity(mark)
+            if arity == 0 { continue }
+            arc = mark == 'a' || mark == 'A'
+        }
+        if arity == 0 { return result }
+        for j in 0..arity {
+            if i >= n { return result }
+            let separated = d.byte(i) == ' '
+            if separated { i += 1 }
+            if i >= n { return result }
+            if arc && (j == 3 || j == 4) {
+                let flag = d.byte(i)
+                if flag != '0' && flag != '1' { return result }
+                if power != 0 {
+                    if j == 3 { out.push(" ") }
+                    out.push_byte(flag & 127)
+                }
+                previous_fraction = 0
+                i += 1
+                continue
+            }
+            let negative = d.byte(i) == '-'
+            if negative { i += 1 }
+            let start = i
+            while i < n && digit(d.byte(i)) { i += 1 }
+            let dot = i
+            if dot - start > 4 { return result }
+            let decimal = i < n && d.byte(i) == '.'
+            if decimal {
+                i += 1
+                while i < n && digit(d.byte(i)) { i += 1 }
+                if i == dot + 1 { return result }
+            } else if start == i { return result }
+            let fraction = if decimal { i - dot - 1 } else { 0u64 }
+            let starts_dot = start == dot
+            let leading: u64 = 0
+            if starts_dot {
+                while leading < fraction && d.byte(start + 1 + leading) == '0' { leading += 1 }
+                if leading == fraction { return result }
+            }
+            let needs_break = !negative && !(explicit && j == 0) && !(arc && j == 5)
+            let rotation = arc && j == 2
+            let zero = !decimal && dot == start + 1 && d.byte(start) == '0'
+            if power == 0 {
+                // A nonzero integer gains p trailing zeroes. A q-place
+                // fraction loses its decimal point at p >= q, then needs
+                // p-q zeroes. Small fractions can lose leading zeroes too.
+                if !rotation && !zero {
+                    if !decimal { ints += 1 }
+                    else if fraction == 1 { tenths += 1 }
+                    else if fraction == 2 { hundredths += 1 }
+                    else if fraction == 3 { thousandths += 1 }
+                    if leading > 0 { leading1 += 1 }
+                    if leading > 1 { leading2 += 1 }
+                    if leading > 2 { leading3 += 1 }
+                }
+                if needs_break && !separated {
+                    if !starts_dot || previous_fraction == 0 { return result }
+                    // A packed pair such as 1.2.345 needs a separator
+                    // once either number ceases to admit a packed dot.
+                    if previous_fraction <= 1 || !rotation && leading < 1 { tight1 += 1 }
+                    if previous_fraction <= 2 || !rotation && leading < 2 { tight2 += 1 }
+                    if previous_fraction <= 3 || !rotation && leading < 3 { tight3 += 1 }
+                }
+            } else {
+                if negative { out.push("-") }
+                else if needs_break && !(starts_dot && (rotation || leading >= power) && previous_fraction > power) { out.push(" ") }
+                if rotation || zero {
+                    out.push(d[start..i])
+                } else if !decimal {
+                    out.push(d[start..dot])
+                    out.push(zeros[0..power])
+                } else {
+                    if !starts_dot { out.push(d[start..dot]) }
+                    let shift = if fraction < power { fraction } else { power }
+                    if leading < shift { out.push(d[dot + 1 + leading..dot + 1 + shift]) }
+                    if fraction > power {
+                        out.push(".")
+                        out.push(d[dot + 1 + power..i])
+                    } else if fraction < power { out.push(zeros[0..power - fraction]) }
+                }
+            }
+            previous_fraction = fraction
+        }
+    }
+    result.one = tenths - ints + leading1 - tight1
+    result.two = hundredths - 2 * ints + leading1 + leading2 - tight2
+    result.three = thousandths - tenths - 3 * ints + leading1 + leading2 + leading3 - tight3
+    result.ok = true
+    result
+}
+
+@derive(Copy)
+priv struct GridPath {
+    start: u64,
+    end: u64,
+    value: u64,
+    stop: u64,
+    from: u64,
+    power: u64
+}
+
+@derive(Copy)
+priv struct GridChoice {
+    from: u64,
+    last: u64,
+    power: u64
+}
+
+// Harmless layout properties can occur on a standalone root. Treat all
+// other inline styles as potential changes to inherited SVG paint.
+priv fn grid_layout(css: str) -> bool {
+    let i = skip_space(css, 0)
+    while i < css.len() {
+        let colon = std.bytes.find_byte(css, i, css.len(), ':')
+        if colon == css.len() { return false }
+        let key = css[i..colon]
+        if key != "line-height" && key != "flex" && key != "vertical-align" { return false }
+        let end = std.bytes.find_byte(css, colon + 1, css.len(), ';')
+        if end == css.len() { break }
+        i = skip_space(css, end + 1)
+    }
+    true
+}
+
+// Only plain painted paths can change local units. Do not change strokes,
+// referenced shapes, clipping geometry, filters, style-driven geometry or
+// paint servers whose coordinates can depend on the user coordinate system.
+priv fn grid_attr(tag: str, root: bool) -> u64 {
+    let i = name_end(tag, 1)
+    let n = tag.len()
+    let position: u64 = 0
+    while i < n {
+        i = skip_space(tag, i)
+        if i >= n || tag.byte(i) == '/' { break }
+        let start = i
+        i = name_end(tag, start)
+        if i == start || i + 2 >= n || tag.byte(i) != '=' { return 0 }
+        let key = tag[start..i]
+        let q = tag.byte(i + 1)
+        if q != 34 && q != 39 { return 0 }
+        let end = std.bytes.find_byte(tag, i + 2, n, q)
+        if end == n { return 0 }
+        let value = tag[i + 2..end]
+        if key == "d" && !root {
+            if position != 0 { return 0 }
+            position = start
+        } else if key == "fill" || key == "fill-opacity" || key == "opacity" || key == "fill-rule" || key == "color" || key == "clip-rule" {
+            if value.contains("(") { return 0 }
+        } else if key == "stroke" {
+            if value != "none" { return 0 }
+        } else if key == "style" {
+            if !root || !grid_layout(value) { return 0 }
+        } else if root && key == "transform" && value.starts_with("scale(") {
+            return 0
+        } else if !root || key == "id" || key == "class" || key == "marker" || key.starts_with("marker-")
+            || key == "clip-path" || key == "mask" || key == "filter" || key == "transform-origin" { return 0 }
+        i = end + 1
+    }
+    if root { 1 } else { position }
+}
+
+pub fn scale_paths(s: str, mode: u8) -> str {
+    let n = s.len()
+    if mode == 0 || n < 110 || !s.contains("<path ") || !s.contains(".")
+        || s.contains("<style") || s.contains("<link") || s.contains("<script")
+        || s.contains("<animate") || s.contains("<set") || s.contains("<foreignObject")
+        || s.contains("shape-rendering") || s.contains("<marker") || s.contains("<!--") || s.contains("&")
+        || s.contains("xml:base") || s.contains("\\") { return s.clone() }
+    let paths: Vec<GridPath> = []
+    let total: i64 = 0
+    let prior_end: u64 = 0
+    let runs: [i64; 3] = [0, 0, 0]
+    let starts: [u64; 3] = [0, 0, 0]
+    let cost: [i64; 3] = [grid_transform(1).len().to_i64(), grid_transform(2).len().to_i64(), grid_transform(3).len().to_i64()]
+    let scratch = ""
+    let i: u64 = 0
+    let depth: u64 = 0
+    let blocked: u64 = 0
+    while i < n {
+        let p = std.bytes.find_byte(s, i, n, '<')
+        if p == n { break }
+        let end = tag_end(s, p + 1)
+        if end == n || end <= p + 1 { return s.clone() }
+        i = end + 1
+        if s.byte(p + 1) == '/' {
+            if depth == 0 { return s.clone() }
+            if blocked == depth { blocked = 0 }
+            depth -= 1
+            continue
+        }
+        let empty = s.byte(end - 1) == '/'
+        let tag = s[p..end]
+        if !empty {
+            depth += 1
+            if blocked != 0 { continue }
+            let name = tag[1..name_end(tag, 1)]
+            if !(depth == 1 && name == "svg" || depth > 1 && name == "g") || grid_attr(tag, true) == 0 {
+                blocked = depth
+            }
+        } else if blocked == 0 && depth > 0 && end - p >= 28 && tag.starts_with("<path ") {
+            let pos = grid_attr(tag, false)
+            if pos == 0 { continue }
+            let start = pos + 3
+            let stop = std.bytes.find_byte(tag, start, tag.len(), tag.byte(pos + 2))
+            if stop >= tag.len() { return s.clone() }
+            let d = tag[start..stop]
+            if !d.contains(".") { continue }
+            let gain = grid_scan(d, 0, mut scratch)
+            if !gain.ok { continue }
+
+            // For each possible grid, maintain the cheapest encoding
+            // ending in a consecutive run. Starting a group costs seven
+            // more bytes than an individual transform (<g> and </g>).
+            let savings: [i64; 3] = [gain.one, gain.two, gain.three]
+            let index = paths.len()
+            let best = total
+            let from = index
+            let power: u64 = 0
+            for k in 0..3 {
+                let single = total - cost[k]
+                if prior_end != p || runs[k] < single - 7 {
+                    runs[k] = single - 7
+                    starts[k] = index
+                }
+                runs[k] += savings[k]
+                if single + savings[k] > best {
+                    best = single + savings[k]
+                    from = index
+                    power = k + 1
+                }
+                if runs[k] > best {
+                    best = runs[k]
+                    from = starts[k]
+                    power = k + 1
+                }
+            }
+            total = best
+            prior_end = end + 1
+            paths.push(GridPath { start: p, end: prior_end, value: p + start, stop: p + stop, from, power })
+        }
+    }
+    if total <= 0 || depth != 0 { return s.clone() }
+
+    // Backtrack only selected runs. The untouched spans between them
+    // remain byte-identical and are never reordered.
+    let choices: Vec<GridChoice> = []
+    let count = paths.len()
+    while count != 0 {
+        let record = paths[count - 1]
+        if record.power != 0 {
+            choices.push(GridChoice { from: record.from, last: count - 1, power: record.power })
+        }
+        count = record.from
+    }
+    let out = std.text.with_capacity(n)
+    let copied: u64 = 0
+    while !choices.is_empty() {
+        let choice = choices.pop() ?? return s.clone()
+        let group = choice.last != choice.from
+        out.push(s[copied..paths[choice.from].start])
+        if group {
+            out.push("<g")
+            out.push(grid_transform(choice.power))
+            out.push(">")
+        }
+        for k in choice.from..choice.last + 1 {
+            let record = paths[k]
+            if group {
+                out.push(s[record.start..record.value])
+            } else {
+                out.push("<path")
+                out.push(grid_transform(choice.power))
+                out.push(s[record.start + 5..record.value])
+            }
+            scratch.clear()
+            let ok = grid_scan(s[record.value..record.stop], choice.power, mut scratch)
+            if !ok.ok { return s.clone() }
+            // Different separator costs can favour a different command
+            // after scaling. Unit 1 only changes decimal-equivalent forms.
+            out.push(path_for_grid(scratch, false, 1))
+            out.push(s[record.stop..record.end])
+            copied = record.end
+        }
+        if group { out.push("</g>") }
+    }
+    out.push(s[copied..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "grid scaling preserves compact arc rotation, flags, repeated arguments and tiny values" {
+    let d = "M.001.002a.011.025 12.125 01.112-.111.011.025 0 10-.012.125z"
+    let out = ""
+    let gain = grid_scan(d, 0, mut out)
+    assert gain.ok
+    assert grid_scan(d, 3, mut out).ok
+    assert out == "M1 2a11 25 12.125 01112-111 11 25 0 10-12 125z"
+    assert gain.three == d.len().to_i64() - out.len().to_i64()
+    out.clear()
+    assert grid_scan("M.0000005-.0002l-.125.125h10v-2z", 2, mut out).ok
+    assert out == "M.00005-.02l-12.5 12.5h1000v-200z"
+}
+
+test "grid selector pays for a common transform only when it wins" {
+    let d = "M0 0l"
+    for _ in 0..10 { d.push("-.111-.222") }
+    let item = "<path fill=\"red\" d=\"${d}z\"/>"
+    let one = "<svg>${item}</svg>"
+    let both = "<svg>${item}${item}</svg>"
+    let apart = "<svg>${item}<rect width=\"2\" height=\"3\"/>${item}</svg>"
+    assert scale_paths(one, 1) == one
+    assert scale_paths(apart, 1) == apart
+    assert scale_paths(both, 0) == both
+    let changed = scale_paths(both, 1)
+    assert changed.len() < both.len()
+    assert changed.starts_with("<svg><g transform=\"scale(.001)\">")
+    assert changed.contains("</g></svg>")
+    assert scale_paths(changed, 1) == changed
+}
+
+test "active strokes, clip paths, CSS, references and paint servers keep their units" {
+    let d = "M0 0l"
+    for _ in 0..20 { d.push("-.111-.222") }
+    let shape = "<path d=\"${d}z\"/>"
+    let stroke = "<svg stroke=\"blue\">${shape}</svg>"
+    let clip = "<svg><clipPath>${shape}</clipPath></svg>"
+    let styled = "<svg><style>path{stroke:red}</style>${shape}</svg>"
+    let referenced = "<svg><g id=\"a\">${shape}</g><use href=\"#a\"/></svg>"
+    let fill = "<svg><g fill=\"url(#gradient)\">${shape}</g></svg>"
+    let plain = "<svg>${shape}</svg>"
+    assert scale_paths(stroke, 2) == stroke
+    assert scale_paths(clip, 2) == clip
+    assert scale_paths(styled, 2) == styled
+    assert scale_paths(referenced, 2) == referenced
+    assert scale_paths(fill, 2) == fill
+    assert scale_paths(plain, 2).len() < plain.len()
+}

@@ -1,0 +1,599 @@
+namespace svgopt
+
+// Exact decimal arithmetic for path spelling choices. Coordinates use
+// billionths. The range ensures each numerator is exactly representable in
+// binary64 before the division and all intermediate integers fit easily.
+const GRID: i64 = 1000000000
+const LIMIT: i64 = 4000000000000000
+const SKIP_NUMBER: i64 = 9000000000000000
+
+@derive(Copy)
+priv struct Position {
+    raw: i64 = 0,
+    exact: i64 = 0,
+    wide: f64 = 0.0,
+    single: f32 = 0.0
+}
+
+priv fn position(v: i64) -> Position {
+    let x = v.to_f64() / 1000000000.0
+    Position { raw: v, exact: v, wide: x, single: x.to_f32() }
+}
+
+priv fn shifted(origin: Position, offset: Position) -> Position {
+    Position {
+        raw: origin.raw + offset.raw,
+        exact: origin.exact + offset.exact,
+        wide: origin.wide + offset.wide,
+        single: origin.single + offset.single
+    }
+}
+
+priv fn equivalent(a: Position, b: Position) -> bool {
+    a.exact == b.exact && a.wide == b.wide && a.single == b.single
+}
+
+// The explicit first control can vanish only when both common ways
+// of computing the reflected point agree exactly.
+priv fn is_reflection(pen: Position, handle: Position, target: Position) -> bool {
+    target.exact == pen.exact * 2 - handle.exact
+        && target.wide == (pen.wide + pen.wide) - handle.wide
+        && target.single == (pen.single + pen.single) - handle.single
+        && target.wide == pen.wide + (pen.wide - handle.wide)
+        && target.single == pen.single + (pen.single - handle.single)
+}
+
+// A second, raster-checked Logo proposal. Its coordinate switches already
+// preserve the decimal and binary32 pen. Apply that same test to omitted
+// coordinates, leaving the original binary64 checks in all other modes.
+priv fn same_coordinate(a: Position, b: Position, grid: i64) -> bool {
+    if grid <= -3 { a.exact == b.exact && a.wide.to_f32() == b.wide.to_f32() }
+    else if grid == -2 { a.exact == b.exact && a.single == b.single }
+    else { equivalent(a, b) }
+}
+
+// Outline compares after the absolute point is calculated in binary64.
+// Unlike Precise it also considers a change of base when rounding the
+// operands before the addition would yield a different point. Neither
+// proposal changes the decimal position or skips the exact renderer guard.
+priv fn outline_switch(a: Position, b: Position, grid: i64) -> bool {
+    if grid <= -3 { same_coordinate(a, b, grid) }
+    else if grid < 0 { a.single == b.single }
+    else { equivalent(a, b) }
+}
+
+priv fn logo_reflects(pen: Position, handle: Position, target: Position) -> bool {
+    target.exact == pen.exact * 2 - handle.exact
+        && target.single == (pen.single + pen.single) - handle.single
+        && target.single == pen.single + (pen.single - handle.single)
+}
+
+priv fn logo_mirror(pen: Position, handle: Position) -> Position {
+    let v = pen.exact * 2 - handle.exact
+    Position {
+        raw: v, exact: v,
+        wide: (pen.wide + pen.wide) - handle.wide,
+        single: (pen.single + pen.single) - handle.single
+    }
+}
+
+// Called only on the canonical, comma-free output of compact_path.
+// Return a sentinel for high precision, exponent notation or invalid data.
+priv fn read_fixed(s: str, mut i: u64) -> i64 {
+    let n = s.len()
+    let negative = i < n && s.byte(i) == '-'
+    if negative { i += 1 }
+    let start = i
+    let whole: i64 = 0
+    while i < n && digit(s.byte(i)) {
+        whole = whole * 10 + (s.byte(i) - '0').to_i64()
+        if whole > 3999999 { return SKIP_NUMBER }
+        i += 1
+    }
+    let number = whole * GRID
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        let fraction = i
+        let weight: i64 = 100000000
+        while i < n && digit(s.byte(i)) {
+            if weight == 0 { return SKIP_NUMBER }
+            number += weight * (s.byte(i) - '0').to_i64()
+            weight /= 10
+            i += 1
+        }
+        if i == fraction { return SKIP_NUMBER }
+    }
+    if i == start { return SKIP_NUMBER }
+    if negative { -number } else { number }
+}
+
+priv fn put_fixed(mut out: str, v: i64) {
+    let positive = if v < 0 { -v } else { v }
+    if v < 0 { out.push("-") }
+    if positive >= GRID || positive == 0 {
+        std.text.push_u64(mut out, (positive / GRID).to_u64())
+    }
+    let rem = positive % GRID
+    if rem == 0 { return }
+    out.push(".")
+    let weight: i64 = 100000000
+    while rem > 0 && weight != 0 {
+        let digit_value = rem / weight
+        out.push_byte((48 + digit_value.to_u8()) & 127)
+        rem %= weight
+        weight /= 10
+    }
+}
+
+priv fn prefix_cost(last: u8, cmd: u8, decimal: bool, first: i64) -> u64 {
+    if last != cmd || cmd == 'm' || cmd == 'M' { return 1 }
+    if first < 0 || decimal && first > 0 && first < GRID { 0 } else { 1 }
+}
+
+priv fn emit_prefix(mut out: str, last: u8, cmd: u8, prefix: u64) {
+    if last != cmd || cmd == 'm' || cmd == 'M' { out.push_byte(cmd & 127) }
+    else if prefix != 0 { out.push(" ") }
+}
+
+// Track the input pen independently of the output command alphabet.
+// In Lossless, alternatives must agree in decimal, single and double
+// precision, including all Bézier controls.
+pub fn choose_coordinates(s: str) -> str {
+    plan_coordinates(s, false)
+}
+
+pub fn plan_coordinates(s: str, close_line: bool) -> str {
+    path_for_grid(s, close_line, 0)
+}
+
+// Auto uses -1 through -3 for checked logo proposals. Balanced uses
+// -3 for strokes and -4 to guard the binary64 chord of filled arcs.
+// -3 evaluates alternative coordinates before rounding to single precision.
+// -2 also tracks implicit quadratic handles and fill-only closure costs.
+// 0 enforces matching single and double precision execution.
+// 1 permits decimal-equivalent commands. Larger units specify a grid
+// measured in billionths of a user unit.
+pub fn path_for_grid(s: str, close_line: bool, unit: i64) -> str {
+    plan_path(s, close_line, unit, false)
+}
+
+priv fn path_grid(s: str, unit: i64) -> i64 {
+    let grid = unit
+    // Arcs depend on the exact start/end chord. Implicit chains of T
+    // can carry reflected control errors forward, so keep their precision.
+    if grid > 1 && (s.contains("a") || s.contains("A") || s.contains("t") || s.contains("T")) { grid = 1 }
+    grid
+}
+
+priv fn plan_path(s: str, close_line: bool, unit: i64, trim: bool) -> str {
+    let grid = path_grid(s, unit)
+    let retry = false
+    let delicate = false
+    let result = encode_path(s, close_line, grid, trim, mut retry, mut delicate)
+    if delicate { return encode_path(s, close_line, 1, trim, mut retry, mut delicate) }
+    // Deleting zero-length edges at the start coordinate can expose an
+    // earlier edge that Z can take over. One bounded extra scan suffices.
+    if retry && result.len() < s.len() { return encode_path(result, close_line, grid, trim, mut retry, mut delicate) }
+    result
+}
+
+priv fn encode_path(s: str, close_line: bool, grid: i64, trim: bool, mut retry: bool, mut delicate: bool) -> str {
+    if s.len() < 8 || (s.byte(0) != 'M' && s.byte(0) != 'm') || s.contains("e") || s.contains("E") {
+        return s.clone()
+    }
+    let out = std.text.with_capacity(s.len())
+    // Only the next prefix can depend on this command's spelling. Its
+    // cost is 0 or 1 byte, so a longer prefix can never lead to a shorter
+    // complete path. Keep two live suffixes precisely when lengths tie.
+    let primary = ""
+    let secondary = ""
+    let second_dot = false
+    let alt = std.text.with_capacity(72)
+    let axis = ""
+    let x = Position {}
+    let y = Position {}
+    let sx = x
+    let sy = y
+    let handle_x = x
+    let handle_y = y
+    let known_t = false
+    // Only a plain filled path may replace Zm with a move measured from
+    // the pre-close pen. Retain the reset origin for parsing the source.
+    let deferred = false
+    let end_x = x
+    let end_y = y
+    let jump = ""
+    // Rasterisers can end their cubic approximation of an arc at a
+    // slightly different point. In Lossless keep arc coordinates and the following
+    // relative chain as written until the pen position is explicit again.
+    let anchored = true
+    let subpath_anchored = true
+    let drawn = false
+    let cmd: u8 = 0
+    let prev: u8 = 0
+    let decimal = false
+    let i: u64 = 0
+    let n = s.len()
+    let values: [i64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    let other: [i64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    while i < n {
+        if s.byte(i) == ' ' { i += 1 }
+        if i == n { return s.clone() }
+        let c = s.byte(i)
+        if path_is_command(c) {
+            i += 1
+            if c == 'Z' || c == 'z' {
+                if primary.len() != 0 {
+                    out.push(primary)
+                    primary.clear()
+                    secondary.clear()
+                }
+                deferred = grid <= -3 && trim && close_line && i < n && (s.byte(i) & 223) == 'M'
+                if deferred { end_x = x; end_y = y }
+                else { out.push_byte(c & 127) }
+                x = sx
+                y = sy
+                prev = c
+                anchored = subpath_anchored
+                cmd = 0
+                continue
+            }
+            cmd = c
+        }
+        let count = path_arity(cmd)
+        if count == 0 { return s.clone() }
+        let begin = i
+        let op = cmd & 223
+        let relative = cmd != op
+        let arc = op == 'A'
+        let start = if arc { 5u64 } else { 0u64 }
+        let draw = cmd
+        let previous = prev & 223
+        let smooth = anchored && (op == 'C' || op == 'Q' && (previous != 'T' || known_t))
+        let reflect = if op == 'C' { previous == 'C' || previous == 'S' } else { previous == 'Q' || previous == 'T' }
+        if grid <= -2 && op == 'T' {
+            // An input T carries no explicit control. Track each reflection
+            // only while bounded and unambiguous in both evaluation orders.
+            if !reflect {
+                handle_x = x
+                handle_y = y
+                known_t = true
+            } else if previous == 'Q' || known_t {
+                let hx = logo_mirror(x, handle_x)
+                let hy = logo_mirror(y, handle_y)
+                known_t = hx.exact >= -LIMIT && hx.exact <= LIMIT && hy.exact >= -LIMIT && hy.exact <= LIMIT
+                    && logo_reflects(x, handle_x, hx) && logo_reflects(y, handle_y, hy)
+                handle_x = hx
+                handle_y = hy
+            }
+        }
+        let nx = x
+        let ny = y
+        let changed = false
+        let arc_end = begin
+        let switchable = grid != 0 || anchored && !arc
+        let drift = false
+        for k in 0..count {
+            if i < n && s.byte(i) == ' ' { i += 1 }
+            if i == n { return s.clone() }
+            if arc && (k == 3 || k == 4) {
+                if s.byte(i) != '0' && s.byte(i) != '1' { return s.clone() }
+                i += 1
+                arc_end = i
+                continue
+            }
+            // Keep the original input cmd for implicit argument groups.
+            if k == 2 && smooth {
+                draw = if op == 'C' { if relative { 's' } else { 'S' } }
+                    else { if relative { 't' } else { 'T' } }
+                start = 2
+                begin = i
+                switchable = true
+            }
+            let v = read_fixed(s, mut i)
+            if v == SKIP_NUMBER { return s.clone() }
+            values[k] = v
+            if k < start { continue }
+            let vertical = op == 'V' || (k - start) % 2 == 1
+            let base = if vertical { y } else { x }
+            let term = position(v)
+            let target = if relative { shifted(base, term) } else { term }
+            if target.raw < -LIMIT || target.raw > LIMIT { return s.clone() }
+            // Always snap the absolute source point, then recover the
+            // relative operand from the emitted pen. Never add rounded
+            // deltas to the input pen, even across implicit commands.
+            if grid > 0 {
+                let raw = target.raw
+                let snapped = raw
+                if grid > 1 {
+                    let half = grid / 2
+                    snapped = (if raw < 0 { raw - half } else { raw + half }) / grid * grid
+                }
+                target = position(snapped)
+                target.raw = raw
+                values[k] = if relative { snapped - base.exact } else { snapped }
+                if values[k] != v { changed = true }
+            }
+            // Preserve very short endpoint tangents. A vanished tangent
+            // can change the join of a stroked path even at small sizes.
+            if grid > 1 && k == 1 && (op == 'C' || op == 'Q')
+                && nx.exact == x.exact && target.exact == y.exact
+                && (nx.raw != x.raw || target.raw != y.raw) {
+                delicate = true
+                return s.clone()
+            }
+            if k < 2 && smooth {
+                let handle = if vertical { handle_y } else { handle_x }
+                smooth = if !reflect { same_coordinate(base, target, grid) }
+                    else if grid <= -2 { logo_reflects(base, handle, target) }
+                    else { is_reflection(base, handle, target) }
+            }
+            if k + 4 == count { handle_x = target }
+            if k + 3 == count { handle_y = target }
+            if vertical { ny = target } else { nx = target }
+            if switchable {
+                let candidate = if relative { target.exact } else { target.exact - base.exact }
+                if grid <= 0 {
+                    let alternative = position(candidate)
+                    let predicted = if relative { alternative } else { shifted(base, alternative) }
+                    if grid == -4 && k + 2 >= count && target.wide != predicted.wide { drift = true }
+                    if !outline_switch(target, predicted, grid) {
+                        switchable = false
+                    }
+                }
+                other[k] = candidate
+            }
+        }
+        // An explicit Q shortened to T already supplied the exact control.
+        if grid <= -2 && op == 'Q' { known_t = true }
+        if grid > 1 && (op == 'C' || op == 'S' || op == 'Q')
+            && nx.exact == handle_x.exact && ny.exact == handle_y.exact
+            && (nx.raw != handle_x.raw || ny.raw != handle_y.raw) {
+            delicate = true
+            return s.clone()
+        }
+        // A final move-only subpath draws nothing. A redundant zero
+        // move before another move cannot change its starting point.
+        if trim && op == 'M' && ((i == n && prev != 0)
+            || (i < n && (s.byte(i) == 'M' || s.byte(i) == 'm')
+                && (prev == 0 || relative) && x.raw == nx.raw && y.raw == ny.raw)) {
+            continue
+        }
+        let pen_known = anchored
+        anchored = grid != 0 || !arc && (anchored || !relative && count >= 2)
+        // Only the checked Logo alternative can rely on implicit fill
+        // closure. Never leave a relative moveto with a different origin.
+        if close_line && pen_known && (op == 'L' || op == 'H' || op == 'V') {
+            let next: u8 = if i < n { s.byte(i) } else { 0 }
+            let finish = next == 'Z' || next == 'z' || grid <= -2 && trim && (i == n || next == 'M')
+            let unchanged = same_coordinate(x, nx, grid) && same_coordinate(y, ny, grid)
+            if drawn && subpath_anchored && finish && same_coordinate(sx, nx, grid) && same_coordinate(sy, ny, grid) {
+                if unchanged { retry = true }
+                continue
+            }
+            if unchanged && next != 's' && next != 'S' && next != 'T' && next != 't' {
+                x = nx
+                y = ny
+                continue
+            }
+        }
+        drawn = op != 'M'
+        let on_axis = op == 'L' && pen_known && (same_coordinate(ny, y, grid) || same_coordinate(nx, x, grid))
+        if on_axis {
+            let horizontal = same_coordinate(ny, y, grid)
+            let k: u64 = if horizontal { 0 } else { 1 }
+            let target = if horizontal { nx } else { ny }
+            let base = if horizontal { x } else { y }
+            draw = if horizontal { if relative { 'h' } else { 'H' } }
+                else { if relative { 'v' } else { 'V' } }
+            values[0] = values[k]
+            other[0] = if relative { target.exact } else { target.exact - base.exact }
+            if grid > 0 { switchable = true } else {
+                let value = position(other[0])
+                let predicted = if relative { value } else { shifted(base, value) }
+                switchable = outline_switch(target, predicted, grid)
+            }
+            count = 1
+            axis.clear()
+            put_fixed(mut axis, values[0])
+        }
+        if changed && !on_axis {
+            axis.clear()
+            let has_dot = false
+            for k in start..count {
+                let num = values[k]
+                if k > start && num >= 0 && !(has_dot && num > 0 && num < GRID) { axis.push(" ") }
+                put_fixed(mut axis, num)
+                has_dot = num % GRID != 0
+            }
+        }
+        let rewritten = on_axis || changed
+        let first = if arc { 0u64 } else { start }
+        let pending = primary.len() != 0
+        // logo_closes removes Z before an absolute M. Account for that
+        // byte when choosing the origin, but emit both commands for now.
+        let free_move = grid <= -2 && trim && previous == 'Z' && op == 'M'
+        let cost = prefix_cost(prev, draw, decimal, values[first])
+        if free_move && draw == 'M' { cost = 0 }
+        let from_second = pending && cost != 0 && prefix_cost(prev ^ 32, draw, second_dot, values[first]) == 0
+        if from_second { cost = 0 }
+        let size = cost + if rewritten { axis.len() } else { i - begin }
+        let alternate = draw ^ 32
+        let alt_cost: u64 = 0
+        let alt_second = false
+        let alt_size = size + 1
+        // The chord of an arc depends on the incoming and outgoing pen.
+        // A tiny shift can change the cubic approximation of the arc.
+        if drift && (arc || i < n && (s.byte(i) & 223) == 'A') { switchable = false }
+        if switchable {
+            let head = if arc { values[0] } else { other[start] }
+            alt_cost = prefix_cost(prev, alternate, decimal, head)
+            if free_move && alternate == 'M' { alt_cost = 0 }
+            alt_second = pending && alt_cost != 0 && prefix_cost(prev ^ 32, alternate, second_dot, head) == 0
+            if alt_second { alt_cost = 0 }
+            alt.clear()
+            if arc { alt.push(s[begin..arc_end]) }
+            let has_dot = false
+            for k in start..count {
+                let num = other[k]
+                if k > start && num >= 0 && !(has_dot && num > 0 && num < GRID) { alt.push(" ") }
+                put_fixed(mut alt, num)
+                has_dot = num % GRID != 0
+                if alt.len() + alt_cost > size { break }
+            }
+            alt_size = alt.len() + alt_cost
+        }
+        if deferred {
+            if !free_move || pending { return s.clone() }
+            deferred = false
+            let dx = nx.exact - end_x.exact
+            let dy = ny.exact - end_y.exact
+            if same_coordinate(nx, shifted(end_x, position(dx)), grid)
+                && same_coordinate(ny, shifted(end_y, position(dy)), grid) {
+                jump.clear()
+                put_fixed(mut jump, dx)
+                if dy >= 0 && !(dx % GRID != 0 && dy > 0 && dy < GRID) { jump.push(" ") }
+                put_fixed(mut jump, dy)
+                // Both old costs exclude the pending close. An absolute
+                // M gets that byte back in logo_closes. Require a strict gain.
+                if jump.len() < size && jump.len() < alt_size {
+                    out.push("m")
+                    out.push(jump)
+                    x = nx
+                    y = ny
+                    sx = nx
+                    sy = ny
+                    subpath_anchored = anchored
+                    decimal = dy % GRID != 0
+                    prev = 'l'
+                    cmd = if relative { 'l' } else { 'L' }
+                    continue
+                }
+            }
+            out.push_byte(prev & 127)
+        }
+        let tied = alt_size == size
+        let take = alt_size < size
+        let fork = tied && from_second != alt_second
+        // When both best extensions use the same predecessor, the old
+        // branch has converged and can be flushed into the output.
+        if pending && !fork {
+            let choose_other = if take { alt_second } else { from_second }
+            if choose_other { out.push(secondary) } else { out.push(primary) }
+            primary.clear()
+            secondary.clear()
+        }
+        let dot = values[count - 1] % GRID != 0
+        let opposite = other[count - 1] % GRID != 0
+        if tied {
+            if from_second {
+                emit_prefix(mut primary, prev, alternate, alt_cost)
+                primary.push(alt)
+                emit_prefix(mut secondary, prev ^ 32, draw, cost)
+                if rewritten { secondary.push(axis) } else { secondary.push(s[begin..i]) }
+                prev = alternate
+                decimal = opposite
+                second_dot = dot
+            } else {
+                emit_prefix(mut primary, prev, draw, cost)
+                if rewritten { primary.push(axis) } else { primary.push(s[begin..i]) }
+                emit_prefix(mut secondary, if alt_second { prev ^ 32 } else { prev }, alternate, alt_cost)
+                secondary.push(alt)
+                prev = draw
+                decimal = dot
+                second_dot = opposite
+            }
+        } else if take {
+            emit_prefix(mut out, if alt_second { prev ^ 32 } else { prev }, alternate, alt_cost)
+            out.push(alt)
+            prev = alternate
+            decimal = opposite
+        } else {
+            emit_prefix(mut out, if from_second { prev ^ 32 } else { prev }, draw, cost)
+            if rewritten { out.push(axis) } else { out.push(s[begin..i]) }
+            prev = draw
+            decimal = dot
+        }
+        x = nx
+        y = ny
+        if op == 'M' {
+            subpath_anchored = anchored
+            sx = x
+            sy = y
+            cmd = if relative { 'l' } else { 'L' }
+            prev = if prev == 'm' { 'l' } else { 'L' }
+        }
+    }
+    if primary.len() != 0 { out.push(primary) }
+    if out.len() < n || grid <= -2 && trim && out.len() == n { out } else { s.clone() }
+}
+
+test "switches bases without rounding and resets the pen on close" {
+    assert choose_coordinates("M100 200L103 202ZL101 203") == "M100 200l3 2Zl1 3"
+    assert choose_coordinates("M100 200C101 201 102 202 103 203") == "M100 200c1 1 2 2 3 3"
+    assert choose_coordinates("M100 200A5 5 0 01101 202") == "M100 200A5 5 0 01101 202"
+    assert choose_coordinates("M1.00000000001 42L3 2") == "M1.00000000001 42L3 2"
+    assert choose_coordinates("M9999999999999999 1L2 3") == "M9999999999999999 1L2 3"
+}
+
+test "axis shorthand applies to implicit segments and explicit closes preserve markers" {
+    assert choose_coordinates("M10 20 10 25 16 25") == "M10 20v5h6"
+    let box = "M10 10H20V25H10V10z"
+    assert plan_coordinates(box, true) == "M10 10H20V25H10z"
+    assert choose_coordinates(box) == box
+    let arcs = "M4 0a1 1 0 00-1 1 1 1 0 10-2 0v5"
+    assert choose_coordinates(arcs) == arcs
+}
+
+test "smooth shorthand requires an exact explicit or reflected control" {
+    assert choose_coordinates("M0 0C0 0 3 4 5 6") == "M0 0S3 4 5 6"
+    assert choose_coordinates("M0 0C1 2 3 4 5 6 7 8 8 7 9 6") == "M0 0C1 2 3 4 5 6S8 7 9 6"
+    assert choose_coordinates("M0 0Q2 3 4 6 6 9 7 6") == "M0 0Q2 3 4 6T7 6"
+    assert choose_coordinates("M0 0Q2 3 4 6 6 9.001 7 6") == "M0 0Q2 3 4 6 6 9.001 7 6"
+}
+
+test "delays a spelling tie when the next repeated command can lose a separator" {
+    assert choose_coordinates("M12 12l-4 3 3 3") == "m12 12-4 3 3 3"
+    assert choose_coordinates("M40 10H30 28 27 26 25") == "M40 10H30h-2-1-1-1"
+    assert choose_coordinates("M51 50L48 48 46 46Z") == "m51 50-3-2-2-2Z"
+}
+
+test "checked Logo can shorten exact decimal reflections with a binary64 discrepancy" {
+    let curve = "M0 0C1 1 .1.1.2.2.3.3 1 1 2 2"
+    assert plan_path(curve, false, -2, false) == "M0 0C1 1 .1.1.2.2S1 1 2 2"
+    assert !plan_path(curve, false, -1, false).contains("S")
+    // These two numbers have the same binary32 value but differ in decimal.
+    assert !logo_reflects(position(200000000), position(100000000), position(300000001))
+    assert !same_coordinate(position(300000000), position(300000001), -2)
+}
+
+test "checked Logo carries the quadratic handle through explicit and implicit smooth commands" {
+    let expected = "M0 0Q1 1 2 2T4 4 6 6"
+    assert plan_path("M0 0Q1 1 2 2 3 3 4 4 5 5 6 6", false, -2, false) == expected
+    assert plan_path("M0 0Q1 1 2 2T4 4Q5 5 6 6", false, -2, false) == expected
+    assert plan_path("M0 0Q1 1 2 2T4 4Q5 4 6 6", false, -2, false) != expected
+}
+
+test "checked Logo prefers removable closes only in eligible filled paths" {
+    let path = "M1 1h4v4zm2 2h2v2z"
+    assert logo_closes(plan_path(path, true, -2, true)) == "M1 1h4v4M3 3h2v2"
+    assert plan_path(path, false, -2, false) == path
+    assert plan_path("M1 1h4v4L1 1", true, -2, true) == "M1 1h4v4"
+    assert plan_path("M1 1h4v4L1 1", true, -1, true) == "M1 1h4v4L1 1"
+    assert plan_path("M1 1h4v4L1 1m2 2h2v2", true, -2, true) == "M1 1h4v4L1 1m2 2h2v2"
+}
+
+test "Outline can change a filled relative move to use the unclosed pen" {
+    let source = "M10 10h90v90zm91 91h2v3z"
+    assert plan_path(source, true, -3, true) == "M10 10h90v90m1 1h2v3z"
+    assert plan_path(source, false, -3, false).contains("z")
+    assert plan_path(source, true, -2, true).contains("zm91 91")
+}
+
+test "Outline compares the sum at single precision and requires decimal equality" {
+    let start = position(10450000000)
+    let end = shifted(start, position(-9800000000))
+    assert !outline_switch(end, position(650000000), -2)
+    assert outline_switch(end, position(650000000), -3)
+    assert !outline_switch(end, position(650000001), -3)
+}

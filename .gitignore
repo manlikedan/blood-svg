@@ -1,0 +1,42 @@
+# Toolchain, dependencies and generated binaries
+.tools/
+.blood/
+node_modules/
+bin/
+work/
+results/
+.qa/
+coverage/
+*.zip
+*.tar.gz
+*.dylib
+*.so
+*.exe
+*.log
+.DS_Store
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+
+# No research viewer, artwork, or saved preview assets in this release
+viewer/
+examples/
+*.svg
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.ico
+*.wasm
+
+# Generated browser-only distribution
+dist/
+
+# Vercel linkage and generated deployment files
+.vercel/

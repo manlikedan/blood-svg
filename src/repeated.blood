@@ -1,0 +1,417 @@
+namespace svgopt
+
+/// Replaces repeated, identical static path geometry with SVG 2 <use> refs.
+/// Only path presentation attributes with matching inherited semantics are moved.
+/// Unsupported attributes or document features return the input unchanged.
+struct PathUse {
+    start: u64,
+    end: u64,
+    group: u64,
+    attrs: str,
+}
+
+priv fn tag_end(s: str, start: u64) -> u64 {
+    let i = start
+    let quote: u8 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 34 || c == 39 {
+            quote = c
+        } else if c == '>' {
+            return i
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn reusable_attr(key: str) -> bool {
+    key == "fill" || key == "stroke" || key == "fill-rule" || key == "clip-rule"
+        || key == "stroke-width" || key == "stroke-linecap" || key == "stroke-linejoin"
+        || key == "stroke-miterlimit" || key == "stroke-dasharray" || key == "stroke-dashoffset"
+        || key == "fill-opacity" || key == "stroke-opacity" || key == "opacity"
+        || key == "transform"
+}
+
+// Only class selectors and ordinary presentation properties can move from
+// a path onto a use. In particular, CSS d, geometry and effects cannot.
+priv fn reuse_style(body: str) -> bool {
+    let i = skip_space(body, 0)
+    while i < body.len() {
+        let colon = std.bytes.find_byte(body, i, body.len(), ':')
+        if colon == body.len() || !reusable_attr(body[i..colon]) { return false }
+        let end = std.bytes.find_byte(body, colon + 1, body.len(), ';')
+        let v = body[colon + 1..end]
+        if v.is_empty() || v.contains("(") || v.contains("!") || v.contains("/") { return false }
+        if end == body.len() { break }
+        i = skip_space(body, end + 1)
+    }
+    true
+}
+
+priv fn reuse_classes(s: str) -> bool {
+    if !safe_class_css(s) { return false }
+    let start = s.find("<style") ?? return false
+    let end = s.find_from("</style>", start) ?? return false
+    let i = start
+    while i < end {
+        let open = std.bytes.find_byte(s, i, end, '{')
+        if open == end { break }
+        let close = std.bytes.find_byte(s, open + 1, end, '}')
+        if close == end || !reuse_style(s[open + 1..close]) { return false }
+        i = close + 1
+    }
+    true
+}
+
+// The scanner has already canonicalised attribute separators. Reserve every
+// existing ID, even unused names, and fragment names, even unresolved ones.
+// Generated IDs use only ASCII letters. Reject percent escapes in fragments.
+priv fn occupied_ids(s: str, mut used: Set<str>) -> bool {
+    let pos: u64 = 0
+    while pos < s.len() {
+        let i = s.find_from(" id=", pos) ?? s.len()
+        if i == s.len() { break }
+        if i + 5 >= s.len() { return false }
+        let quote = s.byte(i + 4)
+        if quote != 34 && quote != 39 { return false }
+        let end = std.bytes.find_byte(s, i + 5, s.len(), quote)
+        if end == s.len() { return false }
+        used.insert(s[i + 5..end].clone())
+        pos = end + 1
+    }
+    pos = 0
+    while pos < s.len() {
+        let p = std.bytes.find_byte(s, pos, s.len(), '#')
+        if p == s.len() { break }
+        pos = p + 1
+        while pos < s.len() && ascii_letter(s.byte(pos)) { pos += 1 }
+        if pos < s.len() && s.byte(pos) == '%' { return false }
+        if pos > p + 1 { used.insert(s[p + 1..pos].clone()) }
+    }
+    true
+}
+
+/// Share eligible geometry without reordering paint operations. If all
+/// occurrences have the same presentation, the first can serve as target.
+/// Otherwise define a bare path and retain each occurrence's own paint.
+pub fn reuse_paths(s: str) -> str {
+    reuse_static(s, false)
+}
+
+priv fn reuse_static(s: str, inline_target: bool) -> str {
+    let n = s.len()
+    let first = s.find("<path ") ?? return s.clone()
+    if (s.find_from("<path ", first + 6) ?? n) == n { return s.clone() }
+    if s.contains("xml:base") || s.contains("xml:id") || s.contains("&")
+        || s.contains("aria-") && s.replace("aria-hidden=", "").contains("aria-")
+        || s.contains("\\") || s.contains("<switch") || s.contains("<link") || s.contains("<marker")
+        || s.contains("context-") || s.contains("var(") || s.contains("transform-origin")
+        || s.contains("<script") || s.contains("<foreignObject") || s.contains("<animate") || s.contains("<set")
+        || s.contains("<style") && !reuse_classes(s) { return s.clone() }
+
+    // A bare path in a painted group can serve both as the first
+    // occurrence and as a target. The group must contribute only paint
+    // that descendants inherit, never a transform or compositing effect.
+    let wrappers = inline_target && !s.contains("style") && !s.contains(" class=")
+        && !s.contains(" id=") && !s.contains("href") && !s.contains("url(")
+        && !s.contains(" on") && !s.contains("opacity") && !s.contains("filter")
+        && !s.contains("mask") && !s.contains("clip-path") && !s.contains("transform")
+        && !s.contains("inherit") && !s.contains("marker") && !s.contains("vector-effect")
+    let first_use: Vec<u64> = []
+    let shared_paint: Vec<bool> = []
+    let blocked: i64 = 0
+    let duplicate = false
+    let data: Vec<str> = []
+    let kinds: Vec<str> = []
+    let counts: Vec<u64> = []
+    let by_data: Map<str, u64> = Map.new()
+    let paths: Vec<PathUse> = []
+    let root_end: u64 = n
+    let depth: i64 = 0
+    let i: u64 = 0
+
+    while i < n {
+        let p = std.bytes.find_byte(s, i, n, '<')
+        if p == n { break }
+        if s[p..n].starts_with("<!--") {
+            let stop = s.find_from("-->", p + 4) ?? n
+            if stop == n { return s.clone() }
+            i = stop + 3
+            continue
+        }
+        if s[p..n].starts_with("<?") {
+            let stop = s.find_from("?>", p + 2) ?? n
+            if stop == n { return s.clone() }
+            i = stop + 2
+            continue
+        }
+        if p + 1 >= n || s.byte(p + 1) == '!' { return s.clone() }
+
+        let closing = s.byte(p + 1) == '/'
+        let name_start = if closing { p + 2 } else { p + 1 }
+        let name_stop = name_end(s, name_start)
+        if name_stop == name_start || name_stop >= n { return s.clone() }
+        let tag = s[name_start..name_stop]
+        let stop = tag_end(s, name_stop)
+        if stop == n { return s.clone() }
+        let next = stop + 1
+
+        if closing {
+            if depth == blocked { blocked = 0 }
+            depth -= 1
+            if depth < 0 { return s.clone() }
+            i = next
+            continue
+        }
+
+        let empty = s[stop - 1..stop] == "/"
+        if depth == 0 && root_end == n {
+            if tag != "svg" { return s.clone() }
+            root_end = next
+        }
+
+        // Never redirect a path inside a definition, mask, clip, pattern,
+        // metadata or nested viewport. Keep handling of those local.
+        if !empty && blocked == 0 && depth > 0 && tag != "g" { blocked = depth + 1 }
+        let poly = wrappers && (tag == "polyline" || tag == "polygon")
+        if blocked == 0 && (tag == "path" || poly) && empty {
+            let j = skip_space(s, name_stop)
+            let d: str = ""
+            let attrs = ""
+            let valid: bool = true
+            let cursor = j
+            while cursor < stop && s.byte(cursor) != '/' {
+                let key_start = cursor
+                let key_stop = name_end(s, cursor)
+                if key_stop == key_start { return s.clone() }
+                let key = s[key_start..key_stop]
+                cursor = skip_space(s, key_stop)
+                if cursor >= stop || s.byte(cursor) != '=' { return s.clone() }
+                cursor = skip_space(s, cursor + 1)
+                if cursor >= stop || (s.byte(cursor) != 34 && s.byte(cursor) != 39) { return s.clone() }
+                let quote = s.byte(cursor)
+                let value_stop = std.bytes.find_byte(s, cursor + 1, stop, quote)
+                if value_stop == stop { return s.clone() }
+                let value = s[cursor + 1..value_stop]
+                cursor = skip_space(s, value_stop + 1)
+                if !poly && key == "d" || poly && key == "points" {
+                    if !d.is_empty() { return s.clone() }
+                    d = value.clone()
+                } else if reusable_attr(key) || key == "class" || key == "style" && reuse_style(value) {
+                    attrs.push(" ")
+                    attrs.push(key)
+                    attrs.push("=")
+                    attrs.push(if quote == 34 { "\"" } else { "'" })
+                    attrs.push(value)
+                    attrs.push(if quote == 34 { "\"" } else { "'" })
+                } else {
+                    valid = false
+                }
+            }
+            if valid && d.len() > 4 && !d.contains("\"") {
+                // A points list and path data use different grammars. Keep
+                // open and closed primitives in separate reuse groups too.
+                let signature = if poly { "${tag}${d}" } else { d.clone() }
+                let group = if by_data.get_view(signature) is .Some(found) {
+                    if kinds[found] != tag { return s.clone() }
+                    if paths[first_use[found]].attrs != attrs { shared_paint[found] = false }
+                    duplicate = true
+                    counts[found] += 1
+                    found
+                } else {
+                    let found = data.len()
+                    by_data.insert(signature, found)
+                    kinds.push(tag.clone())
+                    data.push(d)
+                    counts.push(1)
+                    first_use.push(paths.len())
+                    shared_paint.push(!attrs.contains("transform") && !attrs.contains("class=") && !attrs.contains("style="))
+                    found
+                }
+                paths.push(PathUse { start: p, end: next, group, attrs })
+            }
+        }
+
+        if !empty { depth += 1 }
+        i = next
+    }
+
+    if !duplicate || root_end == n || depth != 0 { return s.clone() }
+    let used: Set<str> = Set.new()
+    if !occupied_ids(s, mut used) { return s.clone() }
+    let defs = ""
+    let names: Vec<str> = []
+    let serial: u64 = 0
+    let total_saved: u64 = 0
+    let def_saved: u64 = 0
+    for g in 0..data.len() {
+        if counts[g] == 1 {
+            names.push("")
+            continue
+        }
+        let name = short_id(serial)
+        while used.contains(name) {
+            serial += 1
+            name = short_id(serial)
+        }
+        let len = name.len()
+        let size = data[g].len()
+        let count = counts[g]
+        // <path d=""/> costs 12 bytes, <use href="#"/> costs 15.
+        // Adding id="" to an existing target costs 6 bytes plus its ID.
+        let benefit = if shared_paint[g] { (size + paths[first_use[g]].attrs.len()) * (count - 1) } else { size * count }
+        let cost = if shared_paint[g] { (3 + len) * (count - 1) + 6 + len }
+            else if wrappers { (3 + len) * (count - 1) + size + 6 + len + if paths[first_use[g]].attrs.is_empty() { 0u64 } else { 7u64 } }
+            else { (3 + len) * count + size + 18 + len }
+        if benefit <= cost {
+            names.push("")
+            continue
+        }
+        if shared_paint[g] || wrappers {
+            total_saved += benefit - cost
+        } else {
+            def_saved += benefit - cost
+            defs.push("<path id=\"")
+            defs.push(name)
+            defs.push("\" d=\"")
+            defs.push(data[g])
+            defs.push("\"/>")
+        }
+        names.push(name)
+        serial += 1
+    }
+    // Pay for a new defs wrapper only if collectively worthwhile.
+    let definitions = def_saved > 13
+    if !definitions && total_saved == 0 { return s.clone() }
+    let out = std.text.with_capacity(n)
+    out.push(s[0..root_end])
+    if definitions {
+        out.push("<defs>")
+        out.push(defs)
+        out.push("</defs>")
+    }
+    let cursor = root_end
+    for path in paths.view_of() {
+        let g = path.group
+        if names[g].is_empty() || !shared_paint[g] && !wrappers && !definitions { continue }
+        if path.start < cursor { return s.clone() }
+        out.push(s[cursor..path.start])
+        if wrappers && !shared_paint[g] && path.start == paths[first_use[g]].start {
+            if !path.attrs.is_empty() {
+                out.push("<g")
+                out.push(path.attrs)
+                out.push(">")
+            }
+            out.push("<")
+            out.push(kinds[g])
+            out.push(" id=\"")
+            out.push(names[g])
+            out.push(if kinds[g] == "path" { "\" d=\"" } else { "\" points=\"" })
+            out.push(data[g])
+            out.push("\"/>")
+            if !path.attrs.is_empty() { out.push("</g>") }
+        } else if shared_paint[g] && path.start == paths[first_use[g]].start {
+            out.push("<")
+            out.push(kinds[g])
+            out.push(" id=\"")
+            out.push(names[g])
+            out.push("\"")
+            out.push(s[path.start + 1 + kinds[g].len()..path.end])
+        } else {
+            out.push("<use href=\"#")
+            out.push(names[g])
+            out.push("\"")
+            if !shared_paint[g] { out.push(path.attrs) }
+            out.push("/>")
+        }
+        cursor = path.end
+    }
+    out.push(s[cursor..n])
+    if out.len() < n { out } else { s.clone() }
+}
+
+test "shares repeated path data and keeps each occurrence paint" {
+    let d = "M0 0 C1 2 3 4 5 6 C7 8 9 10 11 12 C13 14 15 16 17 18 C19 20 21 22 23 24 C25 26 27 28 29 30 C31 32 33 34 35 36 C37 38 39 40 41 42 C43 44 45 46 47 48 C49 50 51 52 53 54 Z"
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"${d}\" fill=\"#f00\"/><path d=\"M2 2L3 3Z\" fill=\"#111\"/><path d=\"${d}\" fill=\"none\" stroke=\"#00f\" stroke-width=\"2\"/></svg>"
+    let result = reuse_paths(source)
+    assert result.len() < source.len()
+    assert result.contains("<defs><path id=\"a\" d=\"${d}\"/></defs>")
+    assert result.contains("<use href=\"#a\" fill=\"#f00\"/>")
+    assert result.contains("<use href=\"#a\" fill=\"none\" stroke=\"#00f\" stroke-width=\"2\"/>")
+    assert result.find("#a")? < result.find("M2 2L3 3Z")?
+}
+
+test "unprofitable paths stay in place" {
+    let d = "M0 0h1"
+    let plain = "<svg><path d=\"${d}\"/><path d=\"${d}\"/></svg>"
+    assert reuse_paths("<svg class=\"x\">${plain}</svg>") == "<svg class=\"x\">${plain}</svg>"
+    assert reuse_paths("<svg id=\"root\"><path d=\"${d}\"/><path d=\"${d}\"/></svg>") == "<svg id=\"root\"><path d=\"${d}\"/><path d=\"${d}\"/></svg>"
+    assert reuse_paths("<svg><path d=\"${d}\" filter=\"url(#f)\"/><path d=\"${d}\"/></svg>") == "<svg><path d=\"${d}\" filter=\"url(#f)\"/><path d=\"${d}\"/></svg>"
+    assert reuse_paths("<svg><path d=\"${d}\" foo=\"bar\"/><path d=\"${d}\"/></svg>") == "<svg><path d=\"${d}\" foo=\"bar\"/><path d=\"${d}\"/></svg>"
+}
+
+test "uses existing paint as the target without a defs wrapper" {
+    let d = "M1 0C1 2 3 4 5 6Z"
+    let element = "<path d=\"${d}\" fill=\"red\"/>"
+    let input = "<svg>${element}<circle r=\"1\"/>${element}</svg>"
+    let output = reuse_paths(input)
+    assert output == "<svg><path id=\"a\" d=\"${d}\" fill=\"red\"/><circle r=\"1\"/><use href=\"#a\"/></svg>"
+    assert reuse_paths(output) == output
+}
+
+test "keeps existing gradients and dangling fragments distinct from new definitions" {
+    let d = "M0 0C1 2 3 4 5 6C7 8 9 10 11 12C13 14 15 16 17 18C19 20 21 22 23 24Z"
+    let root = "<svg aria-hidden=\"true\"><defs><linearGradient id=\"a\"/></defs><use href=\"#b\"/>"
+    let input = "${root}<path d=\"${d}\" fill=\"red\"/><path d=\"${d}\" fill=\"url(#a)\"/></svg>"
+    let output = reuse_paths(input)
+    assert output.contains("<defs><path id=\"c\" d=\"${d}\"/></defs>")
+    assert output.contains("<use href=\"#b\"/><use href=\"#c\" fill=\"red\"/><use href=\"#c\" fill=\"url(#a)\"/>")
+    assert reuse_paths(output) == output
+}
+
+test "short duplicates cannot consume savings of a profitable group" {
+    let d = "M0 0C1 2 3 4 5 6C7 8 9 10 11 12C13 14 15 16 17 18C19 20 21 22 23 24Z"
+    let tiny = "<path d=\"M12 34\" fill=\"red\"/><path d=\"M12 34\" fill=\"blue\"/>"
+    let result = reuse_paths("<svg>${tiny}<path d=\"${d}\" fill=\"red\"/><path d=\"${d}\" fill=\"blue\"/></svg>")
+    assert result.contains(tiny)
+    assert result.contains("<use href=\"#a\" fill=\"blue\"/>")
+}
+
+test "avoid styled selectors, special geometry, reserved hooks and scoped definitions" {
+    let d = "M0 0C1 2 3 4 5 6C7 8 9 10 11 12C13 14 15 16 17 18C19 20 21 22 23 24Z"
+    let paths = "<path class=\"a\" d=\"${d}\"/><path class=\"b\" d=\"${d}\"/>"
+    let selectors = "<svg><style>path.a{fill:red}</style>${paths}</svg>"
+    let geometry = "<svg><style>.a{d:path('M1 2')}</style>${paths}</svg>"
+    let hooks = "<svg aria-labelledby=\"a\">${paths}</svg>"
+    let scoped = "<svg><clipPath>${paths}</clipPath><defs>${paths}</defs></svg>"
+    let filter = "<svg><path d=\"${d}\" filter=\"url(#f)\"/><path d=\"${d}\"/></svg>"
+    let paths_with_id = "<svg><path d=\"${d}\" id=\"hidden\"/><path d=\"${d}\"/></svg>"
+    assert reuse_paths(selectors) == selectors
+    assert reuse_paths(geometry) == geometry
+    assert reuse_paths(hooks) == hooks
+    assert reuse_paths(scoped) == scoped
+    assert reuse_paths(filter) == filter
+    assert reuse_paths(paths_with_id) == paths_with_id
+}
+
+test "Balanced keeps different paints outside the shared target" {
+    let src = "<svg><path fill='red' d='M0 0c4 5 6 7 8 9C10 11 12 13 14 15'/><path d='M0 0c4 5 6 7 8 9C10 11 12 13 14 15' stroke='blue'/></svg>"
+    let out = reuse_static(src, true)
+    assert out.contains("<g fill='red'><path id=\"a\"")
+    assert out.contains("</g><use href=\"#a\" stroke='blue'/>")
+    assert out.len() < reuse_paths(src).len()
+    let tricky = src.replace("fill='red'", "opacity='.25'")
+    assert reuse_static(tricky, true) == reuse_paths(tricky)
+}
+
+test "Balanced keeps open and closed point lists separate" {
+    let a = "<svg><path d='M1 3'/><path d='M4 6'/><polygon points='12.345 7 6 4 4 9 5 6 1 27 21 1'/>"
+    let b = "<polyline points='12.345 7 6 4 4 9 5 6 1 27 21 1'/></svg>"
+    let src = "${a}${b}"
+    assert reuse_static(src, true) == src
+    let both = src.replace("polyline", "polygon")
+    assert reuse_static(both, true).contains("<use href=\"#a\"/>")
+}

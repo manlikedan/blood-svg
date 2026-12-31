@@ -1,0 +1,83 @@
+{
+  "country-flags": {
+    "integrity": "sha512-xrqwo0TYf/h2cfPvGpjdSuSguUbri4vNNizBnwzoZnX0xGo3O5nGJMlbYEp7NOYcnPGBm6LE2axqDWSB847bLw==",
+    "license": "PD",
+    "package": "svg-country-flags",
+    "site": "https://github.com/hjnilsson/country-flags",
+    "svgCount": 256,
+    "url": "https://registry.npmjs.org/svg-country-flags/-/svg-country-flags-1.2.10.tgz",
+    "version": "1.2.10"
+  },
+  "crypto-logos": {
+    "integrity": "sha512-dvR5O8JOmav3559Yb0Igpkia+3vpt/aeNvMu5ZIVUG2Bzpq9wNcOJRIQas49XJrPjtZ98GAEn3aDQO+w7uhS2w==",
+    "license": "CC0-1.0",
+    "package": "cryptocurrency-icons",
+    "site": "https://github.com/atomiclabs/cryptocurrency-icons",
+    "svgCount": 1932,
+    "url": "https://registry.npmjs.org/cryptocurrency-icons/-/cryptocurrency-icons-0.18.1.tgz",
+    "version": "0.18.1"
+  },
+  "devicon": {
+    "integrity": "sha512-jmLZPdTfO9d0GlnTX8Qw2SxZj71My6WAVEZtgmWErVju/uSUqmk2hxKzXo9Pw7IfqV9PEwcOKrywZA1etryRPA==",
+    "license": "MIT",
+    "package": "devicon",
+    "site": "https://github.com/devicons/devicon",
+    "svgCount": 2124,
+    "url": "https://registry.npmjs.org/devicon/-/devicon-2.18.0.tgz",
+    "version": "2.18.0"
+  },
+  "lobe": {
+    "integrity": "sha512-eCcev8PGmtOMm67S/bzLHM/XH9XOMbdv5PW8h2gfpT7O81DbD+dz+91+I5P9YPS1HdLXViXFsHZH/jUBBvJNcA==",
+    "license": "MIT",
+    "package": "@lobehub/icons-static-svg",
+    "site": "https://github.com/lobehub/lobe-icons",
+    "svgCount": 1001,
+    "url": "https://registry.npmjs.org/@lobehub/icons-static-svg/-/icons-static-svg-1.107.0.tgz",
+    "version": "1.107.0"
+  },
+  "mdi": {
+    "integrity": "sha512-WQ2gDll12T9WD34fdRFgQVgO8bag3gavrAgJ0frN4phlwdJARpE6gO1YvLEMJR0KKgoc+/Ea/A0Pp11I00xBvw==",
+    "license": "Apache-2.0",
+    "package": "@mdi/svg",
+    "site": "https://github.com/Templarian/MaterialDesign-SVG",
+    "svgCount": 7447,
+    "url": "https://registry.npmjs.org/@mdi/svg/-/svg-7.4.47.tgz",
+    "version": "7.4.47"
+  },
+  "openmoji": {
+    "integrity": "sha512-EBnYrNGdcdw+OSXmENeNE1yBNRu6tOraTmoOyUbJkTmvT/+XETp8RZLSJFzD3lrPc5N9CzsyPnRTk0Vp4UaI9w==",
+    "license": "CC-BY-SA-4.0",
+    "package": "openmoji",
+    "site": "https://github.com/hfg-gmuend/openmoji",
+    "svgCount": 11458,
+    "url": "https://registry.npmjs.org/openmoji/-/openmoji-17.0.0.tgz",
+    "version": "17.0.0"
+  },
+  "simple-icons": {
+    "integrity": "sha512-GhPr3w9sJV0Wi8zf/AKqy3or4MD1JB5V1q3EppENndNs642JYj04eqGXTFDziFTGmcJUVNQ/ylszEjbjceFn5w==",
+    "license": "CC0-1.0",
+    "package": "simple-icons",
+    "site": "https://github.com/simple-icons/simple-icons",
+    "svgCount": 3480,
+    "url": "https://registry.npmjs.org/simple-icons/-/simple-icons-16.42.0.tgz",
+    "version": "16.42.0"
+  },
+  "tabler": {
+    "integrity": "sha512-m+HyW4yDcWhYY1nwFvSvgwx4rjKiGmPKLXsjfW3+WqMNfmOVybBRRwamQ7f6V1Da4DaLWN72To6KOgD/3G/huA==",
+    "license": "MIT",
+    "package": "@tabler/icons",
+    "site": "https://github.com/tabler/tabler-icons",
+    "svgCount": 12890,
+    "url": "https://registry.npmjs.org/@tabler/icons/-/icons-3.64.0.tgz",
+    "version": "3.64.0"
+  },
+  "twemoji": {
+    "integrity": "sha512-ZSPef2B6nBaYnfgdTbAy4jgW95o7pi2xPGwGCU+WMTxo7J6B1lMPTWwSq/wTuiMq+N0khQ90CcvYp1wFoQpo/w==",
+    "license": "MIT",
+    "package": "@twemoji/svg",
+    "site": "https://github.com/boywithkeyboard/twemoji_svg",
+    "svgCount": 3720,
+    "url": "https://registry.npmjs.org/@twemoji/svg/-/svg-15.0.0.tgz",
+    "version": "15.0.0"
+  }
+}

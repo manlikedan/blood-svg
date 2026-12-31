@@ -1,0 +1,433 @@
+namespace svgopt
+
+@derive(Copy)
+struct ShapeSpan { start: u64, end: u64, open_end: u64, mask: u64 }
+
+struct Edit { start: u64, end: u64, value: str }
+
+priv fn group_tag_end(s: str, start: u64) -> u64 {
+    let quote: u8 = 0
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == 34 || c == 39 {
+            quote = c
+        } else if c == '>' {
+            return i + 1
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn tag_name_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if space(c) || c == '/' || c == '>' || c == '=' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn shape_tag(name: str) -> bool {
+    name == "path" || name == "rect" || name == "circle" || name == "ellipse"
+        || name == "line" || name == "polyline" || name == "polygon"
+}
+
+priv fn inherited_bit(name: str) -> u64 {
+    if name == "stroke" { 1 }
+    else if name == "stroke-width" { 2 }
+    else if name == "stroke-linecap" { 4 }
+    else if name == "stroke-linejoin" { 8 }
+    else if name == "stroke-miterlimit" { 16 }
+    else if name == "stroke-dasharray" { 32 }
+    else if name == "stroke-dashoffset" { 64 }
+    else if name == "stroke-opacity" { 128 }
+    else if name == "fill" { 256 }
+    else if name == "fill-rule" { 512 }
+    else if name == "fill-opacity" { 1024 }
+    else if name == "color" { 2048 }
+    else { 0 }
+}
+
+priv fn bit_is_set(mask: u64, bit: u64) -> bool {
+    bit != 0 && mask / bit % 2 == 1
+}
+
+priv fn safe_inherited_value(name: str, value: str) -> bool {
+    if value.is_empty() || value.contains("&") || value.contains("\"") && value.contains("'")
+        || value.contains("currentColor") || value.contains("context-") || value.contains("url")
+        || value.contains("inherit") || value.contains("initial") || value.contains("unset")
+        || value.contains("revert") || value.contains("var(") {
+        return false
+    }
+    if name == "stroke-width" || name == "stroke-dasharray" || name == "stroke-dashoffset" {
+        if name == "stroke-dasharray" && value == "none" { return true }
+        if value.contains("%") { return false }
+        let i: u64 = 0
+        while i < value.len() {
+            let c = value.byte(i)
+            if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+pub fn mixed_url(value: str) -> bool {
+    value.contains("Url") || value.contains("uRl") || value.contains("urL")
+        || value.contains("URL") || value.contains("URl") || value.contains("uRL") || value.contains("UrL")
+}
+
+priv fn push_pair(name: str, bit: u64, values: Map<str, str>, mut attrs: str, mut mask: u64) {
+    if values.get_view(name) is .Some(value) {
+        attrs.push(" ")
+        attrs.push(name)
+        attrs.push("=")
+        if value.contains("\"") {
+            attrs.push("'")
+            attrs.push(value)
+            attrs.push("'")
+        } else {
+            attrs.push("\"")
+            attrs.push(value)
+            attrs.push("\"")
+        }
+        mask += bit
+    }
+}
+
+priv fn group_signature(values: Map<str, str>) -> (u64, str) {
+    let mask: u64 = 0
+    let attrs = ""
+    push_pair("stroke", 1, values, mut attrs, mut mask)
+    push_pair("stroke-width", 2, values, mut attrs, mut mask)
+    push_pair("stroke-linecap", 4, values, mut attrs, mut mask)
+    push_pair("stroke-linejoin", 8, values, mut attrs, mut mask)
+    push_pair("stroke-miterlimit", 16, values, mut attrs, mut mask)
+    push_pair("stroke-dasharray", 32, values, mut attrs, mut mask)
+    push_pair("stroke-dashoffset", 64, values, mut attrs, mut mask)
+    push_pair("stroke-opacity", 128, values, mut attrs, mut mask)
+    push_pair("fill", 256, values, mut attrs, mut mask)
+    push_pair("fill-rule", 512, values, mut attrs, mut mask)
+    push_pair("fill-opacity", 1024, values, mut attrs, mut mask)
+    push_pair("color", 2048, values, mut attrs, mut mask)
+    (mask, attrs)
+}
+
+// This scanner accepts attributes in any order. It refuses every input-level
+// style, class, event handler and nonlocal reference before constructing a
+// group. Any shape bearing an ID must keep its own presentation for reuse.
+priv fn opening(s: str, end: u64, name_end: u64, instance: bool) -> (bool, bool, u64, str) {
+    let values: Map<str, str> = Map.new()
+    let i = name_end
+    let self_closing = false
+    let safe = true
+    let target = false
+    while i + 1 < end {
+        i = skip_space(s, i)
+        if i >= end || s.byte(i) == '>' { break }
+        if s.byte(i) == '/' {
+            self_closing = true
+            break
+        }
+        let key_start = i
+        let key_end = tag_name_end(s, i)
+        if key_end == key_start { return (false, false, 0, "") }
+        let key = s[key_start..key_end]
+        if key == "id" || key.ends_with(":id") { target = true }
+        if key == "class" || key.ends_with(":class")
+            || key == "style" || key.ends_with(":style")
+            || key == "xml:base" || key.starts_with("on") || key.contains(":on") {
+            safe = false
+        }
+        i = skip_space(s, key_end)
+        if i >= end || s.byte(i) != '=' { return (false, false, 0, "") }
+        i = skip_space(s, i + 1)
+        if i >= end || (s.byte(i) != 34 && s.byte(i) != 39) { return (false, false, 0, "") }
+        let quote = s.byte(i)
+        let value_start = i + 1
+        let value_end = std.bytes.find_byte(s, value_start, end, quote)
+        if value_end >= end { return (false, false, 0, "") }
+        let value = s[value_start..value_end]
+        if (key == "href" || key.ends_with(":href")) && (!instance || !value.starts_with("#") || value.contains("&")) {
+            safe = false
+        }
+        if value.contains("(") && (value.contains("url") || mixed_url(value)) { safe = false }
+        let bit = inherited_bit(key)
+        if bit != 0 && safe_inherited_value(key, value) {
+            if values.contains(key) { return (false, false, 0, "") }
+            values.insert(key.clone(), value.clone())
+        }
+        i = value_end + 1
+    }
+    if target { return (safe, self_closing, 0, "") }
+    let (mask, attrs) = group_signature(values)
+    (safe, self_closing, mask, attrs)
+}
+
+priv fn only_space(s: str, start: u64, end: u64) -> bool {
+    skip_space(s, start) == end
+}
+
+priv fn paired_empty_end(s: str, name: str, open_end: u64) -> u64 {
+    let close_name = "</${name}"
+    let close_start = s.find_from(close_name, open_end) ?? s.len()
+    if close_start == s.len() || !only_space(s, open_end, close_start) { return 0 }
+    let close_end = group_tag_end(s, close_start)
+    if close_end == 0 { return 0 }
+    let name_start = close_start + 2
+    let name_stop = tag_name_end(s, name_start)
+    if s[name_start..name_stop] != name || !only_space(s, name_stop, close_end - 1) { return 0 }
+    close_end
+}
+
+priv fn remove_attrs(s: str, start: u64, open_end: u64, mask: u64, mut edits: Vec<Edit>) {
+    let name_stop = tag_name_end(s, start + 1)
+    let i = name_stop
+    while i + 1 < open_end {
+        let lead = i
+        i = skip_space(s, i)
+        if i >= open_end || s.byte(i) == '>' || s.byte(i) == '/' { break }
+        let key_start = i
+        let key_end = tag_name_end(s, i)
+        if key_end == key_start { break }
+        let key = s[key_start..key_end]
+        i = skip_space(s, key_end)
+        if i >= open_end || s.byte(i) != '=' { break }
+        i = skip_space(s, i + 1)
+        if i >= open_end || (s.byte(i) != 34 && s.byte(i) != 39) { break }
+        let quote = s.byte(i)
+        let value_end = std.bytes.find_byte(s, i + 1, open_end, quote)
+        if value_end >= open_end { break }
+        let bit = inherited_bit(key)
+        if bit_is_set(mask, bit) {
+            edits.push(Edit { start: lead, end: value_end + 1, value: "" })
+        }
+        i = value_end + 1
+    }
+}
+
+// Both signatures contain only validated inherited properties in canonical
+// order. Match whole attributes. Reject alternative quoting so that a match
+// cannot be hidden inside the value of a different attribute.
+priv fn shared_fields(a: str, b: str) -> (u64, str) {
+    if a.contains("'") || b.contains("'") { return (0, "") }
+    let mask: u64 = 0
+    let out = ""
+    let i: u64 = 0
+    while i < a.len() {
+        let key = i + 1
+        let equal = std.bytes.find_byte(a, key, a.len(), '=')
+        if equal + 2 > a.len() { return (0, "") }
+        let stop = std.bytes.find_byte(a, equal + 2, a.len(), 34)
+        if stop >= a.len() { return (0, "") }
+        let attr = a[i..stop + 1]
+        if b.contains(attr) {
+            mask += inherited_bit(a[key..equal])
+            out.push(attr)
+        }
+        i = stop + 1
+    }
+    (mask, out)
+}
+
+priv fn flush_run(s: str, shapes: Vec<ShapeSpan>, signatures: Vec<str>, mut edits: Vec<Edit>) {
+    let i: u64 = 0
+    while i < shapes.len() {
+        let first = shapes[i]
+        let signature = signatures[i].clone()
+        let end = i + 1
+        while end < shapes.len() && shapes[end].mask == first.mask && signatures[end] == signature {
+            end += 1
+        }
+        let mask = first.mask
+        // An existing full match always wins. For two unmatched neighbours,
+        // share just their common fields and leave the rest on each element.
+        if end == i + 1 && end < shapes.len() && (first.mask & shapes[end].mask) != 0
+            && (end + 1 >= shapes.len() || signatures[end] != signatures[end + 1]) {
+            let (subset, common) = shared_fields(signature, signatures[end])
+            if subset != 0 && common.len() > 7 {
+                mask = subset
+                signature = common
+                end += 1
+            }
+        }
+        if end - i >= 2 && mask != 0 && !signature.is_empty() {
+            let opening = "<g"
+            opening.push(signature)
+            opening.push(">")
+            edits.push(Edit { start: first.start, end: first.start, value: opening })
+            let k = i
+            while k < end {
+                let shape = shapes[k]
+                remove_attrs(s, shape.start, shape.open_end, mask, mut edits)
+                k += 1
+            }
+            let last = shapes[end - 1]
+            edits.push(Edit { start: last.end, end: last.end, value: "</g>" })
+        }
+        i = end
+    }
+}
+
+/// Hoist repeated inheritable paint/stroke attributes across consecutive leaf
+/// shapes and local use instances. Never lift paint away from a named target.
+pub fn share_attributes(s: str) -> str {
+    if s.is_empty() || !s.contains("<svg") || s.contains("<!DOCTYPE") || s.contains("<![CDATA[") { return s.clone() }
+    let stack: Vec<str> = []
+    let shapes: Vec<ShapeSpan> = []
+    let signatures: Vec<str> = []
+    let edits: Vec<Edit> = []
+    let seen = false
+    let i: u64 = 0
+    while i < s.len() {
+        let lt = std.bytes.find_byte(s, i, s.len(), '<')
+        if lt == s.len() { break }
+        if lt > i && !only_space(s, i, lt) {
+            flush_run(s, shapes, signatures, mut edits)
+            shapes = []
+            signatures = []
+            if stack.is_empty() { return s.clone() }
+        }
+        if s[lt..s.len()].starts_with("<!--") {
+            flush_run(s, shapes, signatures, mut edits)
+            shapes = []
+            signatures = []
+            let stop = s.find_from("-->", lt + 4) ?? s.len()
+            if stop == s.len() { return s.clone() }
+            i = stop + 3
+            continue
+        }
+        if s[lt..s.len()].starts_with("<?") {
+            flush_run(s, shapes, signatures, mut edits)
+            shapes = []
+            signatures = []
+            let stop = s.find_from("?>", lt + 2) ?? s.len()
+            if stop == s.len() { return s.clone() }
+            if lt != 0 || !s.starts_with("<?xml ") { return s.clone() }
+            i = stop + 2
+            continue
+        }
+        if lt + 1 >= s.len() || s.byte(lt + 1) == '!' { return s.clone() }
+        let closing = s.byte(lt + 1) == '/'
+        let name_start = if closing { lt + 2 } else { lt + 1 }
+        let name_stop = tag_name_end(s, name_start)
+        if name_stop == name_start || name_stop >= s.len() { return s.clone() }
+        let name = s[name_start..name_stop]
+        if name.contains(":") { return s.clone() }
+        if name == "style" || name == "script" || name == "foreignObject" || name.starts_with("animate") || name == "set" {
+            return s.clone()
+        }
+        let end = group_tag_end(s, lt)
+        if end == 0 { return s.clone() }
+        if closing {
+            if stack.is_empty() || stack[stack.len() - 1] != name { return s.clone() }
+            flush_run(s, shapes, signatures, mut edits)
+            shapes = []
+            signatures = []
+            stack.pop() ?? ""
+            i = end
+            continue
+        }
+        if stack.is_empty() {
+            if seen || name != "svg" { return s.clone() }
+            seen = true
+        }
+        let (safe, self_closing, mask, signature) = opening(s, end, name_stop, name == "use")
+        if !safe { return s.clone() }
+        let parent_is_shape_container = !stack.is_empty()
+            && (stack[stack.len() - 1] == "svg" || stack[stack.len() - 1] == "g")
+        if (shape_tag(name) || name == "use") && parent_is_shape_container {
+            if self_closing {
+                if mask == 0 { flush_run(s, shapes, signatures, mut edits); shapes = []; signatures = [] }
+                else {
+                    shapes.push(ShapeSpan { start: lt, end, open_end: end, mask })
+                    signatures.push(signature)
+                }
+                i = end
+                continue
+            }
+            let paired_end = paired_empty_end(s, name, end)
+            if paired_end != 0 {
+                if mask == 0 { flush_run(s, shapes, signatures, mut edits); shapes = []; signatures = [] }
+                else {
+                    shapes.push(ShapeSpan { start: lt, end: paired_end, open_end: end, mask })
+                    signatures.push(signature)
+                }
+                i = paired_end
+                continue
+            }
+        }
+        flush_run(s, shapes, signatures, mut edits)
+        shapes = []
+        signatures = []
+        if !self_closing { stack.push(name.clone()) }
+        i = end
+    }
+    flush_run(s, shapes, signatures, mut edits)
+    if !seen || !stack.is_empty() { return s.clone() }
+
+    let out = std.text.with_capacity(s.len())
+    let cursor: u64 = 0
+    for edit in edits.view_of() {
+        if edit.start < cursor || edit.start > s.len() || edit.end < edit.start || edit.end > s.len() { return s.clone() }
+        out.push(s[cursor..edit.start])
+        out.push(edit.value)
+        cursor = edit.end
+    }
+    out.push(s[cursor..s.len()])
+    if out.len() < s.len() { out } else { s.clone() }
+}
+
+test "hoists common stroke attributes despite source order" {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0h10v10z\" stroke-width=\"2\" fill=\"none\" stroke=\"#222\"/><path stroke=\"#222\" d=\"M20 0h10v10z\" fill=\"none\" stroke-width=\"2\"/></svg>"
+    let result = share_attributes(source)
+    assert result.contains("<g stroke=\"#222\" stroke-width=\"2\" fill=\"none\">")
+    assert result.len() < source.len()
+    assert result.contains("d=\"M0 0h10v10z\"")
+}
+
+test "keeps separated or differing paint values local" {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path stroke=\"red\" d=\"M0 0\"/><path stroke=\"blue\" d=\"M1 1\"/><path stroke=\"red\" d=\"M2 2\"/></svg>"
+    let result = share_attributes(source)
+    assert result == source
+}
+
+test "leaves styles and references untouched" {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><style>.a{stroke:red}</style><path class=\"a\" d=\"M0 0\"/><path class=\"a\" d=\"M1 1\"/></svg>"
+    assert share_attributes(source) == source
+}
+
+test "refuses CSS blocks and case-insensitive URL references" {
+    let styled = "<svg><style>path{stroke:red}</style><path stroke=\"red\" d=\"M0 0\"/><path stroke=\"red\" d=\"M1 1\"/></svg>"
+    let linked = "<svg><path fill=\"URL(https://example.invalid/a.svg)\" stroke=\"red\" d=\"M0 0\"/><path fill=\"URL(https://example.invalid/a.svg)\" stroke=\"red\" d=\"M1 1\"/></svg>"
+    assert share_attributes(styled) == styled
+    assert share_attributes(linked) == linked
+}
+
+test "does not hoist opacity because groups composite differently" {
+    let source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path opacity=\".5\" stroke=\"red\" d=\"M0 0\"/><path opacity=\".5\" stroke=\"red\" d=\"M1 1\"/></svg>"
+    let result = share_attributes(source)
+    assert result.contains("<g stroke=\"red\">")
+    assert result.contains("opacity=\".5\"")
+}
+
+test "shares exact common fields across siblings without crossing groups" {
+    let source = r#"<svg><g fill="yellow"><path fill="red" stroke="black" stroke-width="2" d="M0 0"/><circle fill="blue" stroke-width="2" stroke="black" r="1"/></g><path stroke="black" d="M0 0"/></svg>"#
+    let result = share_attributes(source)
+    assert result == r#"<svg><g fill="yellow"><g stroke="black" stroke-width="2"><path fill="red" d="M0 0"/><circle fill="blue" r="1"/></g></g><path stroke="black" d="M0 0"/></svg>"#
+    assert share_attributes(result) == result
+}
+
+test "local instances may share paint but a named target keeps its attributes" {
+    let src = r#"<svg><path fill="red" id="a" d="M0 0h2v2z"/><use href='#a' fill="red"/><use href='#a' x="2" fill="red"/></svg>"#
+    let out = share_attributes(src)
+    assert out == r#"<svg><path fill="red" id="a" d="M0 0h2v2z"/><g fill="red"><use href='#a'/><use href='#a' x="2"/></g></svg>"#
+    assert share_attributes(out) == out
+    let external = src.replace("#a", "other.svg#a")
+    assert share_attributes(external) == external
+}

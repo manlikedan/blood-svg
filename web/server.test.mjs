@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {createOptimiser} from './server.mjs';
+
+const source = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" /></svg>';
+const short = source.replace(' />','/>');
+
+async function withServer(optimise, testBody) {
+  const server = createOptimiser({optimise});
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const post = (body, query='lossless', headers={}) => fetch(origin+'/optimise?mode='+query, {
+    method:'POST', headers:{'content-type':'application/octet-stream',origin,...headers}, body
+  });
+  try { await testBody({origin,post}); }
+  finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+}
+
+test('local UI contains no preview, examples or catalogue; valid request downloads bytes', async () => {
+  await withServer(async (input,mode) => {
+    assert.equal(input.toString(),source);
+    assert.equal(mode,'balanced');
+    return Buffer.from(short);
+  }, async ({origin,post}) => {
+    const page = await fetch(origin);
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('content-security-policy'),/default-src 'none'/);
+    assert.doesNotMatch(await page.text(),/<img\b|<svg\b|gallery/i);
+    for (const path of ['/api/example','/api/index','/favicon.ico','/unknown']) assert.equal((await fetch(origin+path)).status,404);
+    const response = await post(source,'balanced');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'application/octet-stream');
+    assert.match(response.headers.get('content-disposition'),/^attachment/);
+    assert.equal(await response.text(),short);
+  });
+});
+
+test('invalid inputs, active SVG, foreign origins and modes do not reach native', async () => {
+  await withServer(async () => assert.fail('must reject before native'), async ({post}) => {
+    assert.equal((await post(source,'lossless',{origin:'https://example.org'})).status,403);
+    assert.equal((await post(source,'unknown')).status,400);
+    assert.equal((await post(source,'lossless&mode=balanced')).status,400);
+    assert.equal((await post(source,'lossless',{'content-type':'text/plain'})).status,415);
+    assert.equal((await post('<svg><script/></svg>')).status,422);
+    assert.equal((await post('x'.repeat(2*1024*1024+1))).status,413);
+  });
+});
+
+test('unsafe or oversized optimiser outputs are not downloadable', async () => {
+  for (const output of ['<svg><script/></svg>', source+' ']) {
+    await withServer(async () => Buffer.from(output), async ({post}) => {
+      assert.equal((await post(source)).status,503);
+    });
+  }
+});
+
+test('native failure releases the slot', async () => {
+  let calls = 0;
+  await withServer(async () => {
+    if (++calls===1) throw Error('failure');
+    return Buffer.from(short);
+  }, async ({post}) => {
+    assert.equal((await post(source)).status,503);
+    assert.equal((await post(source)).status,200);
+  });
+});
+
+test('built Blood CLI powers the actual local download', async () => {
+  const input = '<?xml version="1.0"?>\n<!-- redundant -->\n'+source;
+  await withServer(undefined, async ({post}) => {
+    const response = await post(input);
+    assert.equal(response.status,200);
+    const output = await response.text();
+    assert.ok(output.startsWith('<svg'));
+    assert.ok(Buffer.byteLength(output)<Buffer.byteLength(input));
+    assert.doesNotMatch(output,/redundant/);
+  });
+});

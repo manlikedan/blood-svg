@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.svg text eol=lf
+*.blood text eol=lf
+*.sh text eol=lf
+*.command text eol=lf

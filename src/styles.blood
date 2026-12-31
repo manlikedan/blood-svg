@@ -1,0 +1,84 @@
+namespace svgopt
+
+pub fn space(c: u8) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+pub fn skip_space(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && space(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn ascii_letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+pub fn digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_hex(c: u8) -> bool {
+    digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+pub fn put_colour(mut out: str, v: str) {
+    if v.len() == 7 && v.byte(0) == '#' && v.byte(1) == v.byte(2) && v.byte(3) == v.byte(4) && v.byte(5) == v.byte(6)
+        && is_hex(v.byte(1)) && is_hex(v.byte(3)) && is_hex(v.byte(5)) {
+        out.push_byte('#')
+        out.push(v[1..2])
+        out.push(v[3..4])
+        out.push(v[5..6])
+    } else {
+        out.push(v)
+    }
+}
+
+/// Only a complete set of disjoint .class { fill: #hex } rules qualifies.
+/// No partial extraction from a cascade. Repeated rules, escapes, selectors,
+/// variables, units, !important and at-rules all take the safe fallback.
+pub fn simple_fills(css: str) -> Map<str, str> {
+    let table: Map<str, str> = Map.new()
+    let n = css.len()
+    let i = skip_space(css, 0)
+    while i < n {
+        if css.byte(i) != '.' { return Map.new() }
+        i += 1
+        if i >= n || !(ascii_letter(css.byte(i)) || css.byte(i) == '_') { return Map.new() }
+        let start = i
+        while i < n {
+            let c = css.byte(i)
+            if !(ascii_letter(c) || digit(c) || c == '-' || c == '_') { break }
+            i += 1
+        }
+        let key = css[start..i].clone()
+        if table.contains(key) { return Map.new() }
+        i = skip_space(css, i)
+        if i >= n || css.byte(i) != '{' { return Map.new() }
+        i = skip_space(css, i + 1)
+        if !css[i..n].starts_with("fill") { return Map.new() }
+        i = skip_space(css, i + 4)
+        if i >= n || css.byte(i) != ':' { return Map.new() }
+        i = skip_space(css, i + 1)
+        if i >= n || css.byte(i) != '#' { return Map.new() }
+        let colour = i
+        i += 1
+        while i < n && is_hex(css.byte(i)) { i += 1 }
+        if i - colour != 4 && i - colour != 7 { return Map.new() }
+        table.insert(move key, css[colour..i].clone())
+        i = skip_space(css, i)
+        if i < n && css.byte(i) == ';' { i = skip_space(css, i + 1) }
+        if i >= n || css.byte(i) != '}' { return Map.new() }
+        i = skip_space(css, i + 1)
+    }
+    table
+}
+
+test "only flatten unambiguous styles" {
+    let table = simple_fills(" .ab-1 { fill: #0aB; } .blue{fill:#00ffff}")
+    assert table.len() == 2
+    assert table.get("blue")? == "#00ffff"
+    assert simple_fills(".x{fill:#222}.x{fill:#111}").len() == 0
+    assert simple_fills(".a{fill:#222}#b{fill:red}").len() == 0
+    assert simple_fills(".a{fill:#222!important}").len() == 0
+}
