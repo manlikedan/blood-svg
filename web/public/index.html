@@ -13,30 +13,24 @@
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" type="module"></script>
 </head>
-<body>
+<body class="editor-page">
 <header class="site-header">
   <a class="brand" href="/" aria-label="Blood SVG home"><span class="brand-mark" aria-hidden="true">B</span><span>blood<span class="brand-accent">svg</span></span></a>
   <nav aria-label="Main navigation"><a href="/guide.html">How to use</a><a href="/benchmarks.html">Benchmarks</a><a href="https://github.com/manlikedan/blood-svg" rel="noopener">GitHub ↗</a></nav>
   <span class="badge"><span aria-hidden="true">●</span> LOCAL</span>
 </header>
-<main>
-  <section class="intro">
-    <div><p class="eyebrow">OPEN SOURCE · FREE · NO UPLOADS</p>
+<main data-view="optimised">
+  <div class="editor-topbar">
     <h1>SVG optimizer &amp; minifier</h1>
-    <p>Make your SVGs smaller. See exactly what changed before you download.</p></div>
-    <span class="engine-label">Built in Blood · WebAssembly</span>
-  </section>
+    <div class="editor-toolbar" aria-label="Open SVG controls">
+      <button type="button" id="open-file" class="toolbar-primary">Open SVG</button>
+      <button type="button" id="paste-button">Paste SVG</button>
+      <button type="button" id="demo-button">Example</button>
+    </div>
+    <span class="paste-shortcut">Paste anywhere · Ctrl / ⌘ V</span>
+  </div>
   <div class="workbench">
     <div class="workspace">
-
-      <div class="workspace-top">
-        <div><p class="eyebrow">EDITOR</p><h2>Workspace</h2></div>
-        <div class="editor-toolbar" aria-label="Open SVG controls">
-          <button type="button" id="open-file" class="toolbar-primary">Open SVG</button>
-          <button type="button" id="paste-button">Paste SVG</button>
-          <button type="button" id="demo-button">Example</button>
-        </div>
-      </div>
       <label id="drop-zone" class="drop-zone" for="file">
         <span class="drop-symbol" aria-hidden="true">↓</span>
         <strong id="drop-label">Drop your SVG here</strong>
@@ -52,9 +46,12 @@
       </details>
   <section id="comparison" class="comparison" hidden aria-labelledby="comparison-title">
     <header class="comparison-header">
-      <div>
-        <p class="eyebrow">VISUAL COMPARISON</p>
-        <h2 id="comparison-title">Before &amp; after</h2>
+      <h2 id="comparison-title" class="sr-only">Before &amp; after</h2>
+      <div class="view-switch" role="group" aria-label="SVG view">
+        <button type="button" data-view-choice="optimised" aria-pressed="true">Optimised</button>
+        <button type="button" data-view-choice="original" aria-pressed="false">Original</button>
+        <button type="button" data-view-choice="compare" aria-pressed="false">Compare</button>
+        <button type="button" data-view-choice="markup" aria-pressed="false">Markup</button>
       </div>
       <span id="comparison-badge" class="comparison-badge" data-state="loading" role="status">Preparing preview…</span>
     </header>
@@ -67,7 +64,7 @@
         <output id="zoom-value" for="zoom-range">100%</output>
         <button type="button" id="zoom-reset" class="text-button">Fit</button>
       </div>
-      <label class="background-control">Background
+      <label class="background-control"><span class="sr-only">Background</span>
         <select id="preview-background" aria-label="Preview background">
           <option value="checker">Checkerboard</option><option value="light">White</option><option value="dark">Dark</option>
         </select>
@@ -102,7 +99,7 @@
       </details>
     </div>
     <aside class="inspector" aria-label="Optimisation settings and results">
-      <div class="panel-heading"><span class="eyebrow">01 / SETTINGS</span><h2>Optimisation</h2></div>
+      <h2>Settings</h2>
       <section class="settings">
         <label for="mode">Compression mode</label>
         <select id="mode" aria-describedby="mode-note">
@@ -112,21 +109,22 @@
         </select>
         <p id="mode-note">Conservative, with no intentional geometry rounding.</p>
       </section>
-      <div class="panel-heading result-heading"><span class="eyebrow">02 / RESULTS</span><h2>File savings</h2><label id="gzip-label" class="gzip-control" hidden><input type="checkbox" id="gzip"> Compare gzip sizes</label></div>
+      <div class="result-heading"><label id="gzip-label" class="gzip-control" hidden><input type="checkbox" id="gzip"> Compare gzip sizes</label></div>
       <section class="results" aria-label="Optimisation results">
-        <div><span>Original</span><strong id="original-size">—</strong></div>
+        <div><span>Original</span><strong id="original-size">—</strong></div><span class="size-arrow" aria-hidden="true">→</span>
         <div><span>Optimised</span><strong id="optimised-size">—</strong></div>
-        <div class="saving-card"><span>Size reduction</span><strong id="saving">—</strong></div>
+        <div class="saving-card"><strong id="saving">—</strong><span id="saving-label">reduction</span></div>
       </section>
       <p id="size-basis" class="muted size-basis">Raw SVG file sizes</p>
       <div class="actions">
         <button type="button" id="download" disabled>Download SVG ↓</button>
         <button type="button" id="reset" class="secondary" disabled>Clear</button>
       </div>
-      <div class="result-status"><p id="status" role="status" aria-live="polite">Ready when you are.</p><a id="compare-link" href="#comparison" hidden>Inspect before &amp; after ↓</a></div>
-      <div class="private-note"><strong>Private by design</strong><p>Files stay on this computer. No account needed.</p></div>
+      <div class="result-status"><p id="status" role="status" aria-live="polite">Ready when you are.</p><a id="compare-link" href="#comparison" hidden>Compare before &amp; after</a></div>
+      <p class="private-note">Files stay on this computer. No account needed.</p>
     </aside>
   </div>
+  <div id="mobile-resultbar" class="mobile-resultbar" hidden><span id="mobile-result-summary"></span><button type="button" id="mobile-download" disabled>Download SVG ↓</button></div>
   <section class="information" aria-labelledby="why-title">
     <div><p class="eyebrow">WHY BLOOD SVG?</p><h2 id="why-title">Smaller SVGs, with visual proof.</h2><p>Blood SVG is an open-source SVG compressor and minifier for icons, logos and illustrations. Its native Blood engine runs locally in your browser using WebAssembly.</p></div>
     <div><h3>Check the difference</h3><p>Compare before and after side by side, zoom and pan both images together, and highlight changed pixels. Browser checks sample two rendered sizes; they cannot guarantee identical rendering everywhere.</p><a href="/guide.html">Learn how to optimize SVGs →</a></div>

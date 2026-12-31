@@ -12,6 +12,10 @@ const reset = document.querySelector('#reset');
 const originalSize = document.querySelector('#original-size');
 const optimisedSize = document.querySelector('#optimised-size');
 const saving = document.querySelector('#saving');
+const savingLabel = document.querySelector('#saving-label');
+const mobileResultbar = document.querySelector('#mobile-resultbar');
+const mobileSummary = document.querySelector('#mobile-result-summary');
+const mobileDownload = document.querySelector('#mobile-download');
 const openFile = document.querySelector('#open-file');
 const pasteButton = document.querySelector('#paste-button');
 const demoButton = document.querySelector('#demo-button');
@@ -26,6 +30,18 @@ const copy = document.querySelector('#copy');
 const gzip = document.querySelector('#gzip');
 const gzipLabel = document.querySelector('#gzip-label');
 const sizeBasis = document.querySelector('#size-basis');
+const main = document.querySelector('main');
+const choices = [...document.querySelectorAll('[data-view-choice]')];
+const compareLink = document.querySelector('#compare-link');
+const difference = document.querySelector('#show-difference');
+function setView(view) {
+  main.dataset.view = view;
+  for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.viewChoice === view));
+  markupPanel.open = view === 'markup';
+  if (view === 'original' && difference.checked) difference.click();
+}
+for (const choice of choices) choice.addEventListener('click', () => setView(choice.dataset.viewChoice));
+compareLink.addEventListener('click', () => setView('compare'));
 const formatter = new Intl.NumberFormat();
 const sizeLabel = size => formatter.format(size) + ' B';
 const descriptions = {
@@ -52,7 +68,11 @@ function renderSizes() {
   const sizes = gzip.checked && compressedSizes ? compressedSizes : [source?.size, result?.size];
   originalSize.textContent = sizes[0] ? sizeLabel(sizes[0]) : '—';
   optimisedSize.textContent = sizes[1] ? sizeLabel(sizes[1]) : '—';
-  saving.textContent = sizes[1] ? ((1 - sizes[1] / sizes[0]) * 100).toFixed(1) + '%' : '—';
+  const percent = sizes[1] ? (1 - sizes[1] / sizes[0]) * 100 : null;
+  saving.textContent = percent === null ? '—' : Math.abs(percent).toFixed(1) + '%';
+  savingLabel.textContent = percent === null ? 'reduction' : percent < 0 ? 'larger' : 'smaller';
+  saving.dataset.growth = String(percent !== null && percent < 0);
+  mobileSummary.textContent = percent === null ? '' : `${sizeLabel(sizes[1])}${gzip.checked && compressedSizes ? ' gzip' : ''} · ${saving.textContent} ${savingLabel.textContent}`;
   sizeBasis.textContent = gzip.checked && compressedSizes ? 'Gzip transfer-size estimate (download remains SVG)' : 'Raw SVG file sizes';
 }
 gzip.addEventListener('change', renderSizes);
@@ -65,10 +85,13 @@ function updateControls() {
   demoButton.disabled = busy;
   dropZone.classList.toggle('busy', busy);
   download.disabled = !result || busy;
+  mobileDownload.disabled = !result || busy;
+  mobileResultbar.hidden = !result || busy;
   reset.disabled = !source || busy;
   pasteInput.disabled = busy;
   pasteOptimise.disabled = busy;
   copy.disabled = !result || busy;
+  for (const choice of choices) choice.disabled = !result || busy;
   gzip.disabled = busy;
 }
 
@@ -99,6 +122,7 @@ async function optimise() {
     originalMarkup.value = originalText;
     resultMarkup.value = optimisedText;
     markupPanel.hidden = false;
+    markupPanel.open = main.dataset.view === 'markup';
     if (typeof CompressionStream === 'function') {
       try { compressedSizes = await Promise.all([gzipSize(source), gzipSize(blob)]); }
       catch { compressedSizes = null; }
@@ -128,6 +152,7 @@ function clearSelection(message = 'Ready when you are.') {
   pastedSource = false;
   demoSource = false;
   queuedInput = null;
+  setView('optimised');
   fileInput.value = '';
   pasteInput.value = '';
   pastePanel.open = false;
@@ -163,7 +188,7 @@ function choose(files, options = {}) {
   pasteInput.value = pastedSource ? options.markup : '';
   if (!pastedSource) pastePanel.open = false;
   dropLabel.textContent = demoSource ? 'Crimson Orbit · Example SVG' : source.name;
-  dropHint.textContent = 'Drop a new SVG or paste anywhere to replace it';
+  dropHint.textContent = 'Drop or paste to replace';
   originalSize.textContent = sizeLabel(source.size);
   void optimise();
 }
@@ -290,7 +315,7 @@ window.addEventListener('drop', event => {
   if (event.dataTransfer?.files.length) choose(event.dataTransfer.files);
 });
 
-download.addEventListener('click', () => {
+function downloadResult() {
   if (!source || !result || busy) return;
   const url = URL.createObjectURL(result);
   const link = document.createElement('a');
@@ -298,7 +323,9 @@ download.addEventListener('click', () => {
   link.download = source.name.replace(/\.svg$/i, '') + '.min.svg';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}
+download.addEventListener('click', downloadResult);
+mobileDownload.addEventListener('click', downloadResult);
 reset.addEventListener('click', () => {
   if (busy) return;
   clearSelection();
