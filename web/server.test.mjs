@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {createOptimiser} from './server.mjs';
+import {createDemoSvg} from './public/demo.js';
 
 const source = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" /></svg>';
 const short = source.replace(' />','/>');
@@ -18,7 +19,7 @@ async function withServer(optimise, testBody) {
   finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }
 
-test('local UI has no preloaded images, examples or catalogue; valid request downloads bytes', async () => {
+test('local UI embeds no SVG markup or preloaded image assets; valid request downloads bytes', async () => {
   await withServer(async (input,mode) => {
     assert.equal(input.toString(),source);
     assert.equal(mode,'balanced');
@@ -103,5 +104,18 @@ test('search landing pages, sitemap and canonical metadata are crawlable without
     for (const path of ['/', '/guide.html', '/benchmarks.html']) {
       assert.ok(sitemap.includes('<loc>https://blood-svg.vercel.app'+path+'</loc>'));
     }
+  });
+});
+
+test('the original generated demo is self-contained and compresses with the actual native engine', async () => {
+  const svg = createDemoSvg();
+  assert.match(svg, /Crimson Orbit/);
+  await withServer(undefined, async ({origin,post}) => {
+    assert.equal((await fetch(origin+'/demo.js')).status, 200);
+    const response = await post(svg);
+    assert.equal(response.status, 200);
+    const result = await response.text();
+    assert.ok(Buffer.byteLength(result) < Buffer.byteLength(svg));
+    assert.match(result, /<svg\b/);
   });
 });

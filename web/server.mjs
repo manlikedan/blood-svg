@@ -16,6 +16,7 @@ const assets = new Map([
   ['/robots.txt',['robots.txt','text/plain; charset=utf-8']],
   ['/sitemap.xml',['sitemap.xml','application/xml; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
   ['/comparison.js', ['comparison.js', 'text/javascript; charset=utf-8']],
   ['/compare-pixels.js', ['compare-pixels.js', 'text/javascript; charset=utf-8']],
   ['/optimiser.js', ['optimiser.js', 'text/javascript; charset=utf-8']],

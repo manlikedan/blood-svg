@@ -28,18 +28,26 @@
   </section>
   <div class="workbench">
     <div class="workspace">
-      <div class="workspace-top"><h2>Workspace</h2><span>Drop, browse or paste SVG</span></div>
+
+      <div class="workspace-top">
+        <div><p class="eyebrow">EDITOR</p><h2>Workspace</h2></div>
+        <div class="editor-toolbar" aria-label="Open SVG controls">
+          <button type="button" id="open-file" class="toolbar-primary">Open SVG</button>
+          <button type="button" id="paste-button">Paste SVG</button>
+          <button type="button" id="demo-button">Example</button>
+        </div>
+      </div>
       <label id="drop-zone" class="drop-zone" for="file">
         <span class="drop-symbol" aria-hidden="true">↓</span>
         <strong id="drop-label">Drop your SVG here</strong>
-        <span>or <span class="browse">open a file</span></span>
+        <span id="drop-hint">or <span class="browse">open a file</span> · paste anywhere</span>
         <span class="muted">One standalone SVG · up to 2 MiB</span>
         <input id="file" type="file" accept=".svg,image/svg+xml" aria-label="Choose SVG file">
       </label>
       <details id="paste-panel" class="markup-panel">
-        <summary>Paste SVG markup</summary>
+        <summary>Enter SVG markup manually</summary>
         <label for="paste-input" class="sr-only">SVG source markup</label>
-        <textarea id="paste-input" spellcheck="false" maxlength="2097152" rows="5" placeholder="Paste SVG markup here"></textarea>
+        <textarea id="paste-input" spellcheck="false" maxlength="2097152" rows="5" placeholder="Paste SVG markup here (optimises automatically)"></textarea>
         <button type="button" id="paste-optimise" class="secondary">Optimize markup</button>
       </details>
   <section id="comparison" class="comparison" hidden aria-labelledby="comparison-title">

@@ -1,5 +1,5 @@
 import {comparePixels} from './compare-pixels.js';
-/** User-selected images only. SVG markup is never injected into the page. */
+/** Validated user input or the generated demo. SVG markup is never injected into the page. */
 const section = document.querySelector('#comparison');
 const main = document.querySelector('main');
 const badge = document.querySelector('#comparison-badge');

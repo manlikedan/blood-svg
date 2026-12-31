@@ -12,7 +12,7 @@ const deploy = join(root,'dist/vercel');
 const output = join(deploy,'.vercel/output');
 const staticDir = join(output,'static');
 const assets = [
-  'index.html','guide.html','benchmarks.html','robots.txt','sitemap.xml','app.js','comparison.js','compare-pixels.js','style.css','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs',
+  'index.html','guide.html','benchmarks.html','robots.txt','sitemap.xml','app.js','demo.js','comparison.js','compare-pixels.js','style.css','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs',
   'blood-svg.wasm','project-LICENSE.txt','blood-LICENSE.txt','blood-THIRD-PARTY-NOTICES.txt','sax-LICENSE.txt','engine-sha256.txt'
 ];
 for (const name of assets) if (!(await lstat(join(web,name))).isFile()) throw new Error('Missing or nonregular site asset: '+name);

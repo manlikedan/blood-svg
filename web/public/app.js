@@ -1,5 +1,6 @@
 import {initialiseOptimiser, optimiseFile} from './optimiser.js';
 import {clearComparison, showComparison} from './comparison.js';
+import {createDemoSvg} from './demo.js';
 const dropZone = document.querySelector('#drop-zone');
 const dropLabel = document.querySelector('#drop-label');
 const fileInput = document.querySelector('#file');
@@ -11,6 +12,10 @@ const reset = document.querySelector('#reset');
 const originalSize = document.querySelector('#original-size');
 const optimisedSize = document.querySelector('#optimised-size');
 const saving = document.querySelector('#saving');
+const openFile = document.querySelector('#open-file');
+const pasteButton = document.querySelector('#paste-button');
+const demoButton = document.querySelector('#demo-button');
+const dropHint = document.querySelector('#drop-hint');
 const pastePanel = document.querySelector('#paste-panel');
 const pasteInput = document.querySelector('#paste-input');
 const pasteOptimise = document.querySelector('#paste-optimise');
@@ -34,6 +39,8 @@ let result = null;
 let busy = false;
 let compressedSizes = null;
 let pastedSource = false;
+let demoSource = false;
+let queuedInput = null;
 
 // Compression and markup are derived locally from already validated bytes.
 async function gzipSize(blob) {
@@ -53,6 +60,9 @@ gzip.addEventListener('change', renderSizes);
 function updateControls() {
   modeInput.disabled = busy;
   fileInput.disabled = busy;
+  openFile.disabled = busy;
+  pasteButton.disabled = busy;
+  demoButton.disabled = busy;
   dropZone.classList.toggle('busy', busy);
   download.disabled = !result || busy;
   reset.disabled = !source || busy;
@@ -95,7 +105,7 @@ async function optimise() {
     }
     gzipLabel.hidden = !compressedSizes;
     renderSizes();
-    status.textContent = blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
+    status.textContent = demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
     if (pastedSource) { pasteInput.value = ''; pastePanel.open = false; }
     void showComparison(source,blob);
   } catch (error) {
@@ -105,61 +115,141 @@ async function optimise() {
   } finally {
     busy = false;
     updateControls();
+    if (queuedInput) {
+      const queued = queuedInput;
+      queuedInput = null;
+      choose([queued.file], queued.options);
+    }
   }
 }
 
 function clearSelection(message = 'Ready when you are.') {
   source = null;
   pastedSource = false;
+  demoSource = false;
+  queuedInput = null;
   fileInput.value = '';
   pasteInput.value = '';
   pastePanel.open = false;
   gzip.checked = false;
   dropLabel.textContent = 'Drop your SVG here';
+  dropHint.textContent = 'Open a file or paste SVG anywhere';
   originalSize.textContent = '—';
   clearResult();
   status.textContent = message;
   updateControls();
 }
 
-function choose(files, fromPaste = false) {
-  if (busy) return;
+function choose(files, options = {}) {
   if (files.length !== 1) {
-    clearSelection('Drop one SVG file at a time.');
+    status.textContent = 'Drop one SVG file at a time.';
     return;
   }
   const file = files[0];
   if (!file.name.toLowerCase().endsWith('.svg') || !file.size || file.size > limit) {
-    clearSelection('Choose one nonempty .svg file up to 2 MiB.');
+    status.textContent = 'Choose one nonempty .svg file up to 2 MiB.';
+    return;
+  }
+  // A fast paste during start-up or optimisation replaces the previous queued
+  // input, not an in-flight worker request. The queue is bounded to one file.
+  if (busy) {
+    queuedInput = {file, options};
+    status.textContent = 'SVG queued…';
     return;
   }
   source = file;
-  pastedSource = fromPaste;
-  if (!fromPaste) { pasteInput.value = ''; pastePanel.open = false; }
-  dropLabel.textContent = source.name;
+  pastedSource = options.kind === 'paste';
+  demoSource = options.kind === 'demo';
+  pasteInput.value = pastedSource ? options.markup : '';
+  if (!pastedSource) pastePanel.open = false;
+  dropLabel.textContent = demoSource ? 'Crimson Orbit · Example SVG' : source.name;
+  dropHint.textContent = 'Drop a new SVG or paste anywhere to replace it';
   originalSize.textContent = sizeLabel(source.size);
   void optimise();
 }
 
-fileInput.addEventListener('change', () => {
-  if (fileInput.files.length) choose(fileInput.files);
-  fileInput.value = '';
-});
-pasteOptimise.addEventListener('click', () => {
-  if (busy) return;
-  const text = pasteInput.value;
-  if (!text.trim()) {
-    status.textContent = 'Paste SVG markup first.';
-    pasteInput.focus();
-    return;
+function looksLikeSvg(text) {
+  // Classify only; the existing shared validator must still accept the full
+  // UTF-8 document before it can reach the optimiser or renderer.
+  const head = text.length > limit ? text.slice(0, limit) : text;
+  let cursor = 0;
+  while (cursor < head.length) {
+    while (cursor < head.length && /[\s\uFEFF]/.test(head[cursor])) cursor++;
+    if (head.startsWith('<svg', cursor) && /[\s/>]/.test(head[cursor + 4] || '')) return true;
+    if (head.startsWith('<!DOCTYPE svg', cursor)) return true;
+    const close = head.startsWith('<!--', cursor) ? '-->' : head.startsWith('<?xml', cursor) ? '?>' : null;
+    if (!close) return false;
+    const end = head.indexOf(close, cursor);
+    if (end < 0) return false;
+    cursor = end + close.length;
+  }
+  return false;
+}
+
+function acceptMarkup(text) {
+  if (!looksLikeSvg(text)) return false;
+  if (text.length > limit) {
+    status.textContent = 'Pasted SVG exceeds 2 MiB.';
+    return true;
   }
   const file = new File([text], 'pasted.svg', {type: 'image/svg+xml'});
   if (file.size > limit) {
     status.textContent = 'Pasted SVG exceeds 2 MiB.';
-    pasteInput.focus();
+    return true;
+  }
+  choose([file], {kind: 'paste', markup: text});
+  return true;
+}
+
+function loadExample() {
+  choose([new File([createDemoSvg()], 'crimson-orbit.svg', {type:'image/svg+xml'})], {kind:'demo'});
+}
+
+openFile.addEventListener('click', () => fileInput.click());
+demoButton.addEventListener('click', loadExample);
+fileInput.addEventListener('change', () => {
+  if (fileInput.files.length) choose(fileInput.files);
+  fileInput.value = '';
+});
+
+// Keyboard or native mobile paste only. Unrelated clipboard content is not
+// intercepted, stored or sent anywhere. Explicit Paste SVG is the alternative.
+document.addEventListener('paste', event => {
+  const clipboard = event.clipboardData;
+  if (!clipboard) return;
+  const file = clipboard.files.length === 1 ? clipboard.files[0] : null;
+  if (file && (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name))) {
+    event.preventDefault();
+    const svg = /\.svg$/i.test(file.name) ? file : new File([file], 'pasted.svg', {type:'image/svg+xml'});
+    choose([svg]);
     return;
   }
-  choose([file], true);
+  const text = clipboard.getData('image/svg+xml') || clipboard.getData('text/plain');
+  if (acceptMarkup(text)) event.preventDefault();
+});
+
+function openManualPaste() {
+  pastePanel.open = true;
+  pasteInput.focus();
+}
+
+pasteButton.addEventListener('click', async () => {
+  if (busy) return;
+  try {
+    if (navigator.clipboard?.readText) {
+      const text = await navigator.clipboard.readText();
+      if (acceptMarkup(text)) return;
+    }
+  } catch { /* Permission denied or unsupported: use the native paste field. */ }
+  openManualPaste();
+  status.textContent = 'Paste SVG markup into the field.';
+});
+
+pasteOptimise.addEventListener('click', () => {
+  if (!acceptMarkup(pasteInput.value)) {
+    status.textContent = 'Paste a complete SVG document.';
+    pasteInput.focus();
+  }
 });
 copy.addEventListener('click', async () => {
   if (!result || busy) return;
@@ -194,7 +284,11 @@ dropZone.addEventListener('drop', event => {
 });
 // Do not let a mistargeted file drop navigate away from the tool.
 window.addEventListener('dragover', event => event.preventDefault());
-window.addEventListener('drop', event => event.preventDefault());
+window.addEventListener('drop', event => {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  if (event.dataTransfer?.files.length) choose(event.dataTransfer.files);
+});
 
 download.addEventListener('click', () => {
   if (!source || !result || busy) return;
@@ -216,8 +310,12 @@ updateControls();
 status.textContent = 'Loading optimiser…';
 initialiseOptimiser().then(() => {
   busy = false;
-  status.textContent = 'Ready when you are.';
   updateControls();
+  if (queuedInput) {
+    const queued = queuedInput;
+    queuedInput = null;
+    choose([queued.file], queued.options);
+  } else loadExample();
 }).catch(error => {
   status.textContent = error.message || 'Could not load the optimiser. Reload the page to try again.';
 });
