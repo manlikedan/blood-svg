@@ -1,4 +1,5 @@
 import {initialiseOptimiser, optimiseFile} from './optimiser.js';
+import {clearComparison, showComparison} from './comparison.js';
 const dropZone = document.querySelector('#drop-zone');
 const dropLabel = document.querySelector('#drop-label');
 const fileInput = document.querySelector('#file');
@@ -30,7 +31,8 @@ function updateControls() {
   reset.disabled = !source || busy;
 }
 
-function clearResult() {
+function clearResult(keepLayout = false) {
+  clearComparison(keepLayout);
   result = null;
   optimisedSize.textContent = '—';
   saving.textContent = '—';
@@ -39,7 +41,7 @@ function clearResult() {
 
 async function optimise() {
   if (!source || busy) return;
-  clearResult();
+  clearResult(true);
   busy = true;
   updateControls();
   status.textContent = 'Optimising…';
@@ -50,7 +52,9 @@ async function optimise() {
     optimisedSize.textContent = sizeLabel(blob.size);
     saving.textContent = ((1 - blob.size / source.size) * 100).toFixed(1) + '%';
     status.textContent = blob.size === source.size ? 'No smaller result found. The download is unchanged.' : 'Your optimised SVG is ready to download.';
+    void showComparison(source,blob);
   } catch (error) {
+    clearComparison();
     status.textContent = error.message || 'Optimisation failed.';
   } finally {
     busy = false;
@@ -58,15 +62,25 @@ async function optimise() {
   }
 }
 
+function clearSelection(message = 'Ready when you are.') {
+  source = null;
+  fileInput.value = '';
+  dropLabel.textContent = 'Drop your SVG here';
+  originalSize.textContent = '—';
+  clearResult();
+  status.textContent = message;
+  updateControls();
+}
+
 function choose(files) {
   if (busy) return;
   if (files.length !== 1) {
-    status.textContent = 'Drop one SVG file at a time.';
+    clearSelection('Drop one SVG file at a time.');
     return;
   }
   const file = files[0];
   if (!file.name.toLowerCase().endsWith('.svg') || !file.size || file.size > limit) {
-    status.textContent = 'Choose one nonempty .svg file up to 2 MiB.';
+    clearSelection('Choose one nonempty .svg file up to 2 MiB.');
     return;
   }
   source = file;
@@ -113,13 +127,7 @@ download.addEventListener('click', () => {
 });
 reset.addEventListener('click', () => {
   if (busy) return;
-  source = null;
-  fileInput.value = '';
-  dropLabel.textContent = 'Drop your SVG here';
-  originalSize.textContent = '—';
-  clearResult();
-  status.textContent = 'Ready when you are.';
-  updateControls();
+  clearSelection();
 });
 
 // Preload the optimiser before accepting files, so the browser build can run offline.

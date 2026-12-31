@@ -9,7 +9,7 @@ const directory = fileURLToPath(new URL('../dist/web/', import.meta.url));
 const assets = new Map([
   ['/', ['index.html','text/html; charset=utf-8']],
   ['/index.html', ['index.html','text/html; charset=utf-8']],
-  ...['app.js','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs'].map(n=>['/'+n,[n,'text/javascript; charset=utf-8']]),
+  ...['app.js','comparison.js','compare-pixels.js','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs'].map(n=>['/'+n,[n,'text/javascript; charset=utf-8']]),
   ['/style.css',['style.css','text/css; charset=utf-8']],
   ['/blood-svg.wasm',['blood-svg.wasm','application/wasm']],
   ...['project-LICENSE.txt','sax-LICENSE.txt','blood-LICENSE.txt','blood-THIRD-PARTY-NOTICES.txt','engine-sha256.txt'].map(n=>['/'+n,[n,'text/plain; charset=utf-8']])
@@ -22,7 +22,7 @@ export function createStaticSite() {
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy','same-origin');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src blob:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     if (req.headers.host !== '127.0.0.1:'+req.socket.localPort || (req.method !== 'GET' && req.method !== 'HEAD')) {
       return res.writeHead(405).end();
     }

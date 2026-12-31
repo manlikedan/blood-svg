@@ -16,6 +16,7 @@
 - Pinned transitive CSS dependency overrides, no lifecycle scripts, checksum-pinned compiler installer, source-only repository guard, CI and contribution/security documentation.
 - New security regressions and bounded deterministic malformed-input smoke tests. Historical benchmark assets, generated results, dependencies and binary artifacts remain in the separate local research workspace.
 
+- Side-by-side user-file SVG comparison, linked zoom and pan, background switch and bounded browser pixel-difference highlighting.
 - Optional browser-only WebAssembly optimiser with a dedicated worker, hard linear-memory maximum, no host imports, and static build packaging.
 
 The repository contains source only and adopts the MIT license. No npm release is planned; the browser build is distributed separately at [blood-svg.vercel.app](https://blood-svg.vercel.app).

@@ -22,6 +22,8 @@ try {
 
 const assets = [
   ['web/public/app.js', 'app.js'],
+  ['web/public/comparison.js', 'comparison.js'],
+  ['web/public/compare-pixels.js', 'compare-pixels.js'],
   ['web/public/style.css', 'style.css'],
   ['web/wasm/client.mjs', 'optimiser.js'],
   ['web/wasm/engine.mjs', 'engine.mjs'],
@@ -52,7 +54,7 @@ const parser = await readFile(join(root, 'node_modules/sax/lib/sax.js'), 'utf8')
 if (!parser.includes("typeof exports === 'undefined'")) throw new Error('Unexpected sax distribution format.');
 await writeFile(join(output,'sax-browser.mjs'), 'const exports = {};\n' + parser + '\nexport default exports;\n');
 
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'";
 const html = (await readFile(join(root, 'web/public/index.html'), 'utf8'))
   .replace('<title>', '<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<title>')
   .replace('>LOCAL<', '>IN BROWSER<')

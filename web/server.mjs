@@ -13,6 +13,8 @@ const modes = new Set(['lossless', 'balanced', 'aggressive']);
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/comparison.js', ['comparison.js', 'text/javascript; charset=utf-8']],
+  ['/compare-pixels.js', ['compare-pixels.js', 'text/javascript; charset=utf-8']],
   ['/optimiser.js', ['optimiser.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']]
 ]);
@@ -55,7 +57,7 @@ export function createOptimiser({optimise = runNative} = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     const expectedHost = host + ':' + req.socket.localPort;
     const origin = 'http://' + expectedHost;
     if (req.headers.host !== expectedHost || (req.headers.origin && req.headers.origin !== origin) ||

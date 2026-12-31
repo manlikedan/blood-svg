@@ -32,7 +32,7 @@ Blood SVG provides three native profiles and optional quality-gated selection. T
 - Path coordinate compaction, shorthand commands, redundant XML/paint removal, safe-scoped style and reference rewriting, repeated geometry handling, and shape conversion.
 - Optional Auto and Fast Auto modes that screen several native proposals and select the smallest passing output.
 - Independent resvg and librsvg/Cairo checks, including size, alpha and visual error thresholds.
-- Optional drag-and-drop web optimiser: native localhost or browser-only WebAssembly, with byte savings and no sample artwork, gallery, previews or artwork uploads.
+- Optional drag-and-drop web optimiser: native localhost or browser-only WebAssembly, with byte savings and no sample artwork, gallery, pre-generated previews or artwork uploads.
 - Bounded input handling, no in-place writes, version-pinned dependencies, reproducible synthetic fixtures, and optional Linux/OS-level isolation for unfamiliar data.
 
 ## Quick start
@@ -94,7 +94,7 @@ npm run web
 # Open http://127.0.0.1:4267/
 ```
 
-Drag in a trusted SVG file or browse for one. The result is optimised automatically; select another mode to recalculate and use Download SVG to save it. There is no example gallery or preview. Stop with Control-C. On macOS, double-click `Open Blood SVG.command` after installation.
+Drag in a trusted SVG file or browse for one. The result is optimised automatically; select another mode to recalculate and use Download SVG to save it. Compare the selected original and result in a side-by-side preview with linked zoom and pan. There is no example gallery or bundled artwork. Stop with Control-C. On macOS, double-click `Open Blood SVG.command` after installation.
 
 ## Optimization modes
 
@@ -176,7 +176,7 @@ Manual Balanced/Aggressive screening renders at 256 and 512 pixels on the long s
 
 ## Browser-only web optimiser (WebAssembly)
 
-The same Blood engine can be built as a freestanding WebAssembly module. The optional browser UI drops a single trusted SVG, selects a native mode, shows original and optimised byte counts and lets you download the result. The engine has no host imports. After the static application and engine load, optimisation and downloads run entirely in a dedicated browser worker; no SVG contents need to leave the device. The worker validates a narrow static SVG subset, caps input at 2 MiB, enforces a 128 MiB Wasm linear-memory maximum and is terminated if a job times out. This is not an SVG sanitizer or a pixel-verification tool; use the verified CLI for those visual checks.
+The same Blood engine can be built as a freestanding WebAssembly module. The optional browser UI drops a single trusted SVG, selects a native mode, shows original and optimised byte counts and lets you download the result. The side-by-side comparison uses only the two files selected and produced by the app. Linked zoom (up to 800%), panning, background selection, and a magenta difference map help inspect details. The browser compares RGBA samples at 512 and 1,024 px along the long side, labels changed pixels rather than asserting universal losslessness, and does not count a blank original as verified. Image previews are bounded, treated as image-only Blob resources, never injected as inline SVG markup, and never uploaded or saved. The engine has no host imports. After the static application and engine load, optimisation and downloads run entirely in a dedicated browser worker; no SVG contents need to leave the device. The worker validates a narrow static SVG subset, caps input at 2 MiB, enforces a 128 MiB Wasm linear-memory maximum and is terminated if a job times out. This is not an SVG sanitizer or a replacement for the dual-renderer verified CLI.
 
 To use an already-built browser distribution on macOS, double-click `Open Blood SVG Browser.command`; alternatively:
 
@@ -196,7 +196,7 @@ npm run package:web
 npm run web:wasm
 ```
 
-The generated module and static site are ignored by Git. The package step includes upstream Blood and sax licence notices, an engine SHA-256 and only known static assets. No images, corpus, user files or previews are included.
+The generated module and static site are ignored by Git. The package step includes upstream Blood and sax licence notices, an engine SHA-256 and only known static assets. No images, corpus, user files or pre-generated previews are included.
 
 Run `npm run build`, `npm run fixtures` and `npm run test:wasm` to compare the generated Wasm binary against native Blood across all modes. The tested candidate used Blood 0.0.26 object compilation on macOS and release LTO linking using LLVM 22 in an isolated Linux guest, matched native bytes on all 16 original synthetic fixtures in all three modes, and was tested in a mobile-sized Chromium browser with network access disabled after assets were loaded. The deployed static site also passed mobile-sized Chromium drag-and-drop, all three modes, downloads and offline-after-load checks. A physical iPhone/Safari test remains outstanding.
 
@@ -206,7 +206,7 @@ Run `npm run build`, `npm run fixtures` and `npm run test:wasm` to compare the g
 
 ## Local web optimiser
 
-The optional browser interface sends a selected file only to the local Blood SVG process on `127.0.0.1`. It supports the three native modes, 2 MiB maximum input, a bounded child process and byte savings. It does not render an SVG, persist files, include sample artwork, run analytics or load third-party scripts. The download is **raw**, not visually verified. Use the verified CLI for pixel checks.
+The optional native localhost interface sends a selected file only to the local Blood SVG process on `127.0.0.1`. It supports the three native modes, 2 MiB maximum input, a bounded child process and byte savings. The server does not render an SVG or persist files; the browser renders the selected original and statically validated output as local image resources for comparison. It includes no sample artwork, analytics or third-party scripts. The download is **raw**, not visually verified. Use the verified CLI for pixel checks.
 
 The wrapper is intentionally loopback-only, not a production upload service. Use the separate browser-only build above for a hosted version. Do not deploy this native loopback wrapper to Vercel.
 
@@ -301,7 +301,7 @@ The local tests cover source transformations, native and Node ABIs, deterministi
 | `lib/` | Shared JavaScript input policy and bounded file reading |
 | `scripts/` | Toolchain install/build, checks and verified CLI |
 | `bench/` | Binding, candidate verification, renderers, sample benchmark and fixtures |
-| `web/` | Optional native loopback and browser-only WebAssembly interfaces; no previews or artwork |
+| `web/` | Optional native loopback and browser-only WebAssembly interfaces; transient user-file comparison only |
 | `tests/` | Integration and security regression tests |
 | `docs/` | Architecture, methodology, benchmark aggregates |
 

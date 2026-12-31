@@ -18,7 +18,7 @@ async function withServer(optimise, testBody) {
   finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }
 
-test('local UI contains no preview, examples or catalogue; valid request downloads bytes', async () => {
+test('local UI has no preloaded images, examples or catalogue; valid request downloads bytes', async () => {
   await withServer(async (input,mode) => {
     assert.equal(input.toString(),source);
     assert.equal(mode,'balanced');
@@ -27,7 +27,11 @@ test('local UI contains no preview, examples or catalogue; valid request downloa
     const page = await fetch(origin);
     assert.equal(page.status,200);
     assert.match(page.headers.get('content-security-policy'),/default-src 'none'/);
-    assert.doesNotMatch(await page.text(),/<img\b|<svg\b|gallery/i);
+    const html=await page.text();
+    assert.doesNotMatch(html,/<svg\b|<img[^>]+\bsrc\s*=|gallery/i);
+    assert.match(html,/Before &amp; after/);
+    assert.match(page.headers.get('content-security-policy'),/img-src blob:/);
+    assert.equal((await fetch(origin+'/comparison.js')).status,200);
     for (const path of ['/api/example','/api/index','/favicon.ico','/unknown']) assert.equal((await fetch(origin+path)).status,404);
     const response = await post(source,'balanced');
     assert.equal(response.status,200);

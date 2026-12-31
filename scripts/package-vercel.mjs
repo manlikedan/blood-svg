@@ -12,7 +12,7 @@ const deploy = join(root,'dist/vercel');
 const output = join(deploy,'.vercel/output');
 const staticDir = join(output,'static');
 const assets = [
-  'index.html','app.js','style.css','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs',
+  'index.html','app.js','comparison.js','compare-pixels.js','style.css','optimiser.js','worker.mjs','engine.mjs','static-svg-core.mjs','sax-browser.mjs',
   'blood-svg.wasm','project-LICENSE.txt','blood-LICENSE.txt','blood-THIRD-PARTY-NOTICES.txt','sax-LICENSE.txt','engine-sha256.txt'
 ];
 for (const name of assets) if (!(await lstat(join(web,name))).isFile()) throw new Error('Missing or nonregular site asset: '+name);
@@ -34,7 +34,7 @@ for (const name of await readdir(staticDir)) {
 }
 for (const name of assets) await copyFile(join(web,name),join(staticDir,name));
 
-const csp="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const csp="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src blob:; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const headers={
   'Content-Security-Policy':csp,
   'X-Content-Type-Options':'nosniff',
