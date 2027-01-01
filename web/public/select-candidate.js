@@ -4,8 +4,18 @@
  */
 const STRATEGIES = Object.freeze(['lossless', 'balanced', 'aggressive']);
 
-export async function selectCandidate(input, requestedMode, run, validate, signal) {
-  if (!(input instanceof Uint8Array) || !input.byteLength || !STRATEGIES.includes(requestedMode)) {
+export async function selectCandidate(
+  input,
+  requestedMode,
+  run,
+  validate,
+  signal,
+) {
+  if (
+    !(input instanceof Uint8Array) ||
+    !input.byteLength ||
+    !STRATEGIES.includes(requestedMode)
+  ) {
     throw new Error('Invalid SVG candidate request.');
   }
   const modes = requestedMode === 'aggressive' ? STRATEGIES : [requestedMode];
@@ -15,12 +25,17 @@ export async function selectCandidate(input, requestedMode, run, validate, signa
     try {
       const bytes = await run(input, strategy);
       signal?.throwIfAborted();
-      if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > input.byteLength) {
+      if (
+        !(bytes instanceof Uint8Array) ||
+        !bytes.byteLength ||
+        bytes.byteLength > input.byteLength
+      ) {
         throw new Error('Invalid SVG candidate bytes.');
       }
       validate(bytes);
       // Stable ties retain the earlier, more conservative engine strategy.
-      if (!best || bytes.byteLength < best.bytes.byteLength) best = {bytes, strategy};
+      if (!best || bytes.byteLength < best.bytes.byteLength)
+        best = { bytes, strategy };
     } catch (error) {
       signal?.throwIfAborted();
       if (modes.length === 1) throw error;

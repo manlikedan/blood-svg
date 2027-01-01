@@ -2,7 +2,7 @@
 
 **A fast SVG optimiser, built in [Blood](https://github.com/anomalyco/blood) to reduce file size while preserving visual fidelity.**
 
-[**Try it in your browser →**](https://blood-svg.vercel.app)
+[**Try it in your browser →**](https://blood-svg.vercel.app) · [Blood PNG](https://blood-png.vercel.app) for raster images
 
 Blood SVG compresses standalone static SVGs by rewriting paths, geometry, styles and references, rather than relying on aggressive rounding alone.
 

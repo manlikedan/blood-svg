@@ -1,7 +1,7 @@
-import {initialiseOptimiser, optimiseFile} from './optimiser.js';
-import {clearComparison, showComparison} from './comparison.js';
-import {createDemoSvg} from './demo.js';
-import {selectLosslessOutput} from './compare-pixels.js';
+import { initialiseOptimiser, optimiseFile } from './optimiser.js';
+import { clearComparison, showComparison } from './comparison.js';
+import { createDemoSvg } from './demo.js';
+import { selectLosslessOutput } from './compare-pixels.js';
 const dropZone = document.querySelector('#drop-zone');
 const dropLabel = document.querySelector('#drop-label');
 const fileInput = document.querySelector('#file');
@@ -37,18 +37,24 @@ const compareLink = document.querySelector('#compare-link');
 const difference = document.querySelector('#show-difference');
 function setView(view) {
   main.dataset.view = view;
-  for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.viewChoice === view));
+  for (const choice of choices)
+    choice.setAttribute(
+      'aria-pressed',
+      String(choice.dataset.viewChoice === view),
+    );
   markupPanel.open = view === 'markup';
   if (view === 'original' && difference.checked) difference.click();
 }
-for (const choice of choices) choice.addEventListener('click', () => setView(choice.dataset.viewChoice));
+for (const choice of choices)
+  choice.addEventListener('click', () => setView(choice.dataset.viewChoice));
 compareLink.addEventListener('click', () => setView('compare'));
 const formatter = new Intl.NumberFormat();
-const sizeLabel = size => formatter.format(size) + ' B';
+const sizeLabel = (size) => formatter.format(size) + ' B';
 const descriptions = {
   lossless: 'Verifies sampled pixels; keeps the original if the check fails.',
   balanced: 'Smaller output; some pixels may change.',
-  aggressive: 'Tries all three strategies and keeps the smallest raw SVG. Inspect the result.'
+  aggressive:
+    'Tries all three strategies and keeps the smallest raw SVG. Inspect the result.',
 };
 const limit = 2 * 1024 * 1024;
 let source = null;
@@ -66,15 +72,28 @@ async function gzipSize(blob) {
 }
 
 function renderSizes() {
-  const sizes = gzip.checked && compressedSizes ? compressedSizes : [source?.size, result?.size];
+  const sizes =
+    gzip.checked && compressedSizes
+      ? compressedSizes
+      : [source?.size, result?.size];
   originalSize.textContent = sizes[0] ? sizeLabel(sizes[0]) : '—';
   optimisedSize.textContent = sizes[1] ? sizeLabel(sizes[1]) : '—';
   const percent = sizes[1] ? (1 - sizes[1] / sizes[0]) * 100 : null;
-  saving.textContent = percent === null ? '—' : Math.abs(percent).toFixed(1) + '%';
-  savingLabel.textContent = percent === null ? 'reduction' : percent < 0 ? 'larger' : 'smaller';
+  saving.textContent =
+    percent === null ? '—' : Math.abs(percent).toFixed(1) + '%';
+  savingLabel.textContent =
+    percent === null ? 'reduction' : percent < 0 ? 'larger' : 'smaller';
   saving.dataset.growth = String(percent !== null && percent < 0);
-  mobileSummary.textContent = percent === null ? '' : `${sizeLabel(sizes[1])}${gzip.checked && compressedSizes ? ' gzip' : ''} · ${saving.textContent} ${savingLabel.textContent}`;
-  sizeBasis.textContent = gzip.checked && compressedSizes ? (modeInput.value === 'aggressive' ? 'Gzip estimate; strategy selected by raw SVG size' : 'Gzip transfer-size estimate (download remains SVG)') : 'Raw SVG file sizes';
+  mobileSummary.textContent =
+    percent === null
+      ? ''
+      : `${sizeLabel(sizes[1])}${gzip.checked && compressedSizes ? ' gzip' : ''} · ${saving.textContent} ${savingLabel.textContent}`;
+  sizeBasis.textContent =
+    gzip.checked && compressedSizes
+      ? modeInput.value === 'aggressive'
+        ? 'Gzip estimate; strategy selected by raw SVG size'
+        : 'Gzip transfer-size estimate (download remains SVG)'
+      : 'Raw SVG file sizes';
 }
 gzip.addEventListener('change', renderSizes);
 
@@ -117,17 +136,20 @@ async function optimise() {
   status.textContent = 'Optimising…';
   try {
     const selectedMode = modeInput.value;
-    let {blob, strategy} = await optimiseFile(source, selectedMode);
-    if (!blob.size || blob.size > source.size) throw new Error('Invalid result.');
+    let { blob, strategy } = await optimiseFile(source, selectedMode);
+    if (!blob.size || blob.size > source.size)
+      throw new Error('Invalid result.');
     let retainedReason = null;
     // Lossless is a verified browser output policy, not just an engine option.
     // Keep the download disabled until the actual candidate has been compared.
     if (selectedMode === 'lossless') {
       status.textContent = 'Verifying lossless output…';
-      const verdict = await showComparison(source, blob, {requireExact:true});
-      ({blob, retainedReason} = selectLosslessOutput(source, blob, verdict));
+      const verdict = await showComparison(source, blob, {
+        requireExact: true,
+      });
+      ({ blob, retainedReason } = selectLosslessOutput(source, blob, verdict));
       if (retainedReason) {
-        await showComparison(source, blob, {retainedReason});
+        await showComparison(source, blob, { retainedReason });
       }
     }
     if (selectedMode === 'aggressive') {
@@ -135,20 +157,40 @@ async function optimise() {
       await showComparison(source, blob);
     }
     result = blob;
-    const [originalText, optimisedText] = await Promise.all([source.text(), blob.text()]);
+    const [originalText, optimisedText] = await Promise.all([
+      source.text(),
+      blob.text(),
+    ]);
     originalMarkup.value = originalText;
     resultMarkup.value = optimisedText;
     markupPanel.hidden = false;
     markupPanel.open = main.dataset.view === 'markup';
     if (typeof CompressionStream === 'function') {
-      try { compressedSizes = await Promise.all([gzipSize(source), gzipSize(blob)]); }
-      catch { compressedSizes = null; }
+      try {
+        compressedSizes = await Promise.all([gzipSize(source), gzipSize(blob)]);
+      } catch {
+        compressedSizes = null;
+      }
     }
     gzipLabel.hidden = !compressedSizes;
     renderSizes();
-    status.textContent = retainedReason ? 'Original retained; no changes to your SVG. Try Balanced for a smaller file.' : selectedMode === 'aggressive' ? 'Smallest raw output: '+strategy.charAt(0).toUpperCase()+strategy.slice(1)+' strategy selected. Inspect the comparison.' : demoSource ? 'Example loaded. Paste or open your own SVG.' : blob.size === source.size ? 'No smaller raw file found. Inspect the result before downloading.' : 'Your optimised SVG is ready to download.';
-    if (pastedSource) { pasteInput.value = ''; pastePanel.open = false; }
-    if (selectedMode === 'balanced') void showComparison(source,blob);
+    status.textContent = retainedReason
+      ? 'Original retained; no changes to your SVG. Try Balanced for a smaller file.'
+      : selectedMode === 'aggressive'
+        ? 'Smallest raw output: ' +
+          strategy.charAt(0).toUpperCase() +
+          strategy.slice(1) +
+          ' strategy selected. Inspect the comparison.'
+        : demoSource
+          ? 'Example loaded. Paste or open your own SVG.'
+          : blob.size === source.size
+            ? 'No smaller raw file found. Inspect the result before downloading.'
+            : 'Your optimised SVG is ready to download.';
+    if (pastedSource) {
+      pasteInput.value = '';
+      pastePanel.open = false;
+    }
+    if (selectedMode === 'balanced') void showComparison(source, blob);
   } catch (error) {
     clearResult();
     status.textContent = error.message || 'Optimisation failed.';
@@ -188,14 +230,18 @@ function choose(files, options = {}) {
     return;
   }
   const file = files[0];
-  if (!file.name.toLowerCase().endsWith('.svg') || !file.size || file.size > limit) {
+  if (
+    !file.name.toLowerCase().endsWith('.svg') ||
+    !file.size ||
+    file.size > limit
+  ) {
     status.textContent = 'Choose one nonempty .svg file up to 2 MiB.';
     return;
   }
   // A fast paste during start-up or optimisation replaces the previous queued
   // input, not an in-flight worker request. The queue is bounded to one file.
   if (busy) {
-    queuedInput = {file, options};
+    queuedInput = { file, options };
     status.textContent = 'SVG queued…';
     return;
   }
@@ -217,9 +263,17 @@ function looksLikeSvg(text) {
   let cursor = 0;
   while (cursor < head.length) {
     while (cursor < head.length && /[\s\uFEFF]/.test(head[cursor])) cursor++;
-    if (head.startsWith('<svg', cursor) && /[\s/>]/.test(head[cursor + 4] || '')) return true;
+    if (
+      head.startsWith('<svg', cursor) &&
+      /[\s/>]/.test(head[cursor + 4] || '')
+    )
+      return true;
     if (head.startsWith('<!DOCTYPE svg', cursor)) return true;
-    const close = head.startsWith('<!--', cursor) ? '-->' : head.startsWith('<?xml', cursor) ? '?>' : null;
+    const close = head.startsWith('<!--', cursor)
+      ? '-->'
+      : head.startsWith('<?xml', cursor)
+        ? '?>'
+        : null;
     if (!close) return false;
     const end = head.indexOf(close, cursor);
     if (end < 0) return false;
@@ -234,17 +288,24 @@ function acceptMarkup(text) {
     status.textContent = 'Pasted SVG exceeds 2 MiB.';
     return true;
   }
-  const file = new File([text], 'pasted.svg', {type: 'image/svg+xml'});
+  const file = new File([text], 'pasted.svg', { type: 'image/svg+xml' });
   if (file.size > limit) {
     status.textContent = 'Pasted SVG exceeds 2 MiB.';
     return true;
   }
-  choose([file], {kind: 'paste', markup: text});
+  choose([file], { kind: 'paste', markup: text });
   return true;
 }
 
 function loadExample() {
-  choose([new File([createDemoSvg()], 'crimson-orbit.svg', {type:'image/svg+xml'})], {kind:'demo'});
+  choose(
+    [
+      new File([createDemoSvg()], 'crimson-orbit.svg', {
+        type: 'image/svg+xml',
+      }),
+    ],
+    { kind: 'demo' },
+  );
 }
 
 openFile.addEventListener('click', () => fileInput.click());
@@ -256,17 +317,20 @@ fileInput.addEventListener('change', () => {
 
 // Keyboard or native mobile paste only. Unrelated clipboard content is not
 // intercepted, stored or sent anywhere. Explicit Paste SVG is the alternative.
-document.addEventListener('paste', event => {
+document.addEventListener('paste', (event) => {
   const clipboard = event.clipboardData;
   if (!clipboard) return;
   const file = clipboard.files.length === 1 ? clipboard.files[0] : null;
   if (file && (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name))) {
     event.preventDefault();
-    const svg = /\.svg$/i.test(file.name) ? file : new File([file], 'pasted.svg', {type:'image/svg+xml'});
+    const svg = /\.svg$/i.test(file.name)
+      ? file
+      : new File([file], 'pasted.svg', { type: 'image/svg+xml' });
     choose([svg]);
     return;
   }
-  const text = clipboard.getData('image/svg+xml') || clipboard.getData('text/plain');
+  const text =
+    clipboard.getData('image/svg+xml') || clipboard.getData('text/plain');
   if (acceptMarkup(text)) event.preventDefault();
 });
 
@@ -282,7 +346,9 @@ pasteButton.addEventListener('click', async () => {
       const text = await navigator.clipboard.readText();
       if (acceptMarkup(text)) return;
     }
-  } catch { /* Permission denied or unsupported: use the native paste field. */ }
+  } catch {
+    /* Permission denied or unsupported: use the native paste field. */
+  }
   openManualPaste();
   status.textContent = 'Paste SVG markup into the field.';
 });
@@ -302,7 +368,8 @@ copy.addEventListener('click', async () => {
     markupPanel.open = true;
     resultMarkup.focus();
     resultMarkup.select();
-    status.textContent = 'Optimised SVG selected. Use your device’s copy command.';
+    status.textContent =
+      'Optimised SVG selected. Use your device’s copy command.';
   }
 });
 modeInput.addEventListener('change', () => {
@@ -310,23 +377,25 @@ modeInput.addEventListener('change', () => {
   if (source) void optimise();
 });
 for (const eventName of ['dragenter', 'dragover']) {
-  dropZone.addEventListener(eventName, event => {
+  dropZone.addEventListener(eventName, (event) => {
     event.preventDefault();
-    if (event.dataTransfer) event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+    if (event.dataTransfer)
+      event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
     if (!busy) dropZone.classList.add('dragging');
   });
 }
-dropZone.addEventListener('dragleave', event => {
-  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove('dragging');
+dropZone.addEventListener('dragleave', (event) => {
+  if (!dropZone.contains(event.relatedTarget))
+    dropZone.classList.remove('dragging');
 });
-dropZone.addEventListener('drop', event => {
+dropZone.addEventListener('drop', (event) => {
   event.preventDefault();
   dropZone.classList.remove('dragging');
   if (event.dataTransfer) choose(event.dataTransfer.files);
 });
 // Do not let a mistargeted file drop navigate away from the tool.
-window.addEventListener('dragover', event => event.preventDefault());
-window.addEventListener('drop', event => {
+window.addEventListener('dragover', (event) => event.preventDefault());
+window.addEventListener('drop', (event) => {
   if (event.defaultPrevented) return;
   event.preventDefault();
   if (event.dataTransfer?.files.length) choose(event.dataTransfer.files);
@@ -352,14 +421,18 @@ reset.addEventListener('click', () => {
 busy = true;
 updateControls();
 status.textContent = 'Loading optimiser…';
-initialiseOptimiser().then(() => {
-  busy = false;
-  updateControls();
-  if (queuedInput) {
-    const queued = queuedInput;
-    queuedInput = null;
-    choose([queued.file], queued.options);
-  } else loadExample();
-}).catch(error => {
-  status.textContent = error.message || 'Could not load the optimiser. Reload the page to try again.';
-});
+initialiseOptimiser()
+  .then(() => {
+    busy = false;
+    updateControls();
+    if (queuedInput) {
+      const queued = queuedInput;
+      queuedInput = null;
+      choose([queued.file], queued.options);
+    } else loadExample();
+  })
+  .catch((error) => {
+    status.textContent =
+      error.message ||
+      'Could not load the optimiser. Reload the page to try again.';
+  });
